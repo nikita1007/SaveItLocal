@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Поддельный wslpath для тестов вне WSL (например, в GitHub Actions). Пути переводит так же,
+как настоящий: /mnt/c/x <-> C:\\x, остальное <-> \\\\wsl.localhost\\Test\\..."""
+import re
+import sys
+
+PREFIX = '\\\\wsl.localhost\\Test'
+mode, path = sys.argv[1], sys.argv[2]
+if mode == '-w' and path.startswith('/'):
+    m = re.match(r'^/mnt/([a-z])(/.*)?$', path)
+    if m:
+        print(m.group(1).upper() + ':' + (m.group(2) or '\\').replace('/', '\\'))
+    else:
+        print(PREFIX + path.replace('/', '\\'))
+elif mode == '-u':
+    m = re.match(r'^([A-Za-z]):\\?(.*)$', path)
+    if m:
+        print(f'/mnt/{m.group(1).lower()}/' + m.group(2).replace('\\', '/'))
+    elif path.startswith(PREFIX):
+        print(path[len(PREFIX):].replace('\\', '/'))
+    else:
+        sys.exit(1)
+else:
+    sys.exit(1)

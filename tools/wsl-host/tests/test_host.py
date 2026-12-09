@@ -16,6 +16,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOST = os.path.join(HERE, '..', 'saveitlocal_host.py')
 FAKE = os.path.join(HERE, 'fake_ytdlp.py')
+# Поддельный wslpath: настоящий есть только в WSL, а тесты должны работать и в CI
+FAKE_BIN = os.path.join(HERE, 'fake_bin')
 
 COOKIES = [
     {'domain': '.youtube.com', 'name': 'SAPISID', 'value': 'abc/def', 'path': '/', 'secure': True,
@@ -30,6 +32,7 @@ COOKIES = [
 class Host:
     def __init__(self, cfg_path, env_extra=None):
         env = dict(os.environ, SAVEITLOCAL_HOST_CONFIG=cfg_path, **(env_extra or {}))
+        env['PATH'] = FAKE_BIN + os.pathsep + env.get('PATH', '')
         self.p = subprocess.Popen([sys.executable, HOST], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
 
     def send(self, msg):
@@ -53,6 +56,8 @@ class Host:
             seen.append(m)
             if m['type'] == kind:
                 return m, seen
+            if m['type'] == 'error' and kind != 'error':
+                raise AssertionError(f'хост прислал ошибку вместо {kind}: {m}')
 
     def close(self):
         try:
@@ -285,7 +290,7 @@ class HostTest(unittest.TestCase):
         if not target:
             self.skipTest('нет доступной для записи папки на диске C:')
         try:
-            win = subprocess.run(['wslpath', '-w', target], capture_output=True, text=True).stdout.strip()
+            win = subprocess.run([os.path.join(FAKE_BIN, 'wslpath'), '-w', target], capture_output=True, text=True).stdout.strip()
             h = Host(self.cfg, self.env)
             h.send({'cmd': 'download', 'url': 'https://www.youtube.com/watch?v=abc123', 'cookies': [],
                     'outDir': win, 'subfolder': 'SaveItLocal'})
