@@ -36,6 +36,8 @@
   }
   const reported = new Set();
   let sentMeta = false;
+  let lastUrl = location.href;
+  let alive = true;
 
   const abs = (u) => {
     try {
@@ -50,7 +52,42 @@
     return el?.content ? abs(el.content) : '';
   }
 
+  // ---------------------------------------------------------------- Shadow DOM
+  //
+  // Плееры-веб-компоненты прячут <video> в shadow root: обычный querySelectorAll его не видит,
+  // а MutationObserver и события loadstart/play из него не доходят до document. Поэтому
+  // каждый найденный открытый shadow root наблюдаем отдельно.
+  const roots = new WeakSet();
+
+  function watchRoot(root) {
+    if (roots.has(root)) return;
+    roots.add(root);
+    observer.observe(root, OBSERVE);
+    root.addEventListener('loadstart', schedule, true);
+    root.addEventListener('play', schedule, true);
+  }
+
+  /** Все <video>/<audio> документа, включая открытые shadow root (в том числе вложенные). */
+  function mediaElements() {
+    const out = [];
+    const visit = (root) => {
+      out.push(...root.querySelectorAll('video, audio'));
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      for (let el = walker.nextNode(); el; el = walker.nextNode()) {
+        if (el.shadowRoot) {
+          watchRoot(el.shadowRoot);
+          visit(el.shadowRoot);
+        }
+      }
+    };
+    visit(document);
+    return out;
+  }
+
+  // ---------------------------------------------------------------- поиск
+
   function scan() {
+    if (!alive || checkUrl()) return; // адрес сменился: искать будем после отрисовки маршрута
     const media = [];
     const push = (u) => {
       u = abs(u);
@@ -58,7 +95,7 @@
       reported.add(u);
       media.push({ url: u });
     };
-    for (const el of document.querySelectorAll('video, audio')) {
+    for (const el of mediaElements()) {
       push(el.currentSrc);
       push(el.getAttribute('src') || '');
       for (const s of el.querySelectorAll('source[src]')) push(s.getAttribute('src'));
@@ -70,30 +107,83 @@
 
     let thumb = '';
     if (isTop && !sentMeta) {
-      thumb = meta('og:image') || meta('twitter:image') || document.querySelector('video[poster]')?.poster || '';
+      thumb = meta('og:image') || meta('twitter:image') || mediaElements().find((v) => v.poster)?.poster || '';
     }
     if (!media.length && (sentMeta || !isTop)) return;
     sentMeta = true;
     try {
-      chrome.runtime.sendMessage({ cmd: 'pageMedia', media, thumb, isTop, title: isTop ? document.title : '' }).catch(() => {});
+      chrome.runtime.sendMessage({
+        cmd: 'pageMedia', media, thumb, isTop, title: isTop ? document.title : '', pageUrl: isTop ? location.href : '',
+      }).catch(() => {});
     } catch {
-      // расширение перезагружено — контекст недействителен
-      observer.disconnect();
+      stop(); // расширение перезагружено — контекст недействителен
     }
   }
 
   let timer = null;
-  const schedule = () => {
-    if (timer) return;
+  let timerAt = 0;
+  /** Поиск через delay мс; более ранний запрос не откладывается более поздним. */
+  function schedule(delay = 1200) {
+    const at = Date.now() + (typeof delay === 'number' ? delay : 1200);
+    if (timer && timerAt <= at) return;
+    clearTimeout(timer);
+    timerAt = at;
     timer = setTimeout(() => {
       timer = null;
       scan();
-    }, 1200);
-  };
+    }, at - Date.now());
+  }
 
-  const observer = new MutationObserver(schedule);
-  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
-  document.addEventListener('loadstart', schedule, true);
-  document.addEventListener('play', schedule, true);
+  // ---------------------------------------------------------------- переходы внутри SPA
+  //
+  // Сайт с клиентским рендерингом меняет адрес через history.pushState без перезагрузки:
+  // скрипт остаётся тем же, и без сброса он молчал бы о видео, о которых уже сообщал на
+  // прежней странице. После перехода забываем сообщённое и ищем заново, дав странице
+  // отрисовать новый маршрут (иначе успели бы сообщить о видео уходящей страницы).
+  const NAV_SCAN_DELAY = 1000;
+
+  function restart() {
+    reported.clear();
+    sentMeta = false;
+    clearTimeout(timer);
+    timer = null;
+    schedule(NAV_SCAN_DELAY);
+  }
+
+  /** true — адрес сменился, поиск перезапущен. */
+  function checkUrl() {
+    if (location.href === lastUrl) return false;
+    lastUrl = location.href;
+    restart();
+    return true;
+  }
+
+  // pushState из изолированного мира не перехватить: адрес сверяем раз в секунду и по событиям
+  const urlTimer = setInterval(checkUrl, 1000);
+  window.addEventListener('popstate', checkUrl);
+  window.addEventListener('hashchange', checkUrl);
+
+  // фон заметил переход (в том числе во фрейме, адрес которого не менялся) и просит искать заново
+  const onMessage = (msg) => {
+    if (msg?.cmd !== 'saveitlocal:rescan') return;
+    lastUrl = location.href;
+    restart();
+  };
+  try {
+    chrome.runtime.onMessage.addListener(onMessage);
+  } catch { /* */ }
+
+  function stop() {
+    alive = false;
+    observer.disconnect();
+    clearInterval(urlTimer);
+    clearTimeout(timer);
+  }
+
+  const OBSERVE = { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] };
+  const observer = new MutationObserver(() => schedule());
+  observer.observe(document.documentElement, OBSERVE);
+  document.addEventListener('loadstart', () => schedule(), true);
+  document.addEventListener('play', () => schedule(), true);
   scan();
 })();

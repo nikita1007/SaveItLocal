@@ -28,7 +28,8 @@
 
 - **Finds media automatically.** The extension watches the tab's requests and lists everything
   the page loads: plain files, HLS and DASH streams, live streams, with every quality, codec
-  and estimated size.
+  and estimated size. The list updates live, including on sites that switch pages without a
+  reload (SPAs) and for players inside Shadow DOM.
 - **Builds streams into one MP4.** Segments are downloaded in parallel; video and audio are
   muxed by a bundled ffmpeg (WebAssembly, no re-encoding). HLS AES-128 is decrypted.
 - **Records HLS live streams** until you press "Stop and save".

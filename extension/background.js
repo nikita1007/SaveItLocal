@@ -259,6 +259,7 @@ function onYoutubePage(t, c) {
 
 async function handleCandidate(tabId, c) {
   const t = tabState(tabId);
+  c.seen ||= Date.now(); // когда запрос замечен: по этому времени отсеиваются ответы старой страницы
   if (c.source !== 'yt' && !c.explicit && onYoutubePage(t, c)) return;
   const key = dedupeKey(c.url);
   if (t.hidden.includes(key) || t.children.includes(key)) return;
@@ -278,6 +279,11 @@ async function handleCandidate(tabId, c) {
     console.warn('Не удалось обработать', c.url, e);
   } finally {
     inflight.delete(flightKey);
+  }
+  // манифест разбирался, пока сайт сменил страницу без перезагрузки: это видео старой страницы
+  if (t.navAt && c.seen < t.navAt - NAV_GRACE && dropStale(t, t.navAt)) {
+    updateBadge(tabId);
+    persist();
   }
 }
 
@@ -353,7 +359,7 @@ async function addDirect(tabId, t, key, c) {
     id, key, kind: 'direct', url: c.url, mime, ext, size, mediaType, source: c.source,
     height: hint ? parseInt(hint[1], 10) : 0,
     label: mediaType === 'audio' ? tr('audio') : (hint ? `${hint[1]}p` : ''),
-    headers: c.headers || {}, found: Date.now(),
+    headers: c.headers || {}, found: c.seen || Date.now(),
   };
   persist();
   updateBadge(tabId);
@@ -407,7 +413,7 @@ async function addHls(tabId, t, key, c) {
         frameRate: v.frameRate, duration: info.duration, live: info.live, drm: info.drm, mediaType: 'video',
         label: qualityLabel(v), estSize: info.duration && v.bandwidth ? (info.duration * v.bandwidth) / 8 : 0,
         audioName: audio ? audio.name || audio.language : '', headers: c.headers || {}, source: c.source,
-        ytTitle: c.ytTitle || '', ytVideoId: c.ytVideoId || '', found: Date.now(),
+        ytTitle: c.ytTitle || '', ytVideoId: c.ytVideoId || '', found: c.seen || Date.now(),
       };
     }
     // Отдельные аудиодорожки
@@ -420,7 +426,7 @@ async function addHls(tabId, t, key, c) {
         id, key: dedupeKey(a.url), manifestKey: key, group, kind: 'hls', url: a.url, audioOnly: true,
         masterUrl: c.url, duration: info.duration, live: info.live, drm: info.drm, mediaType: 'audio',
         label: `${tr('audio')}${a.name ? ' · ' + a.name : ''}${a.language && a.language !== a.name ? ' (' + a.language + ')' : ''}`,
-        headers: c.headers || {}, source: c.source, ytTitle: c.ytTitle || '', ytVideoId: c.ytVideoId || '', found: Date.now(),
+        headers: c.headers || {}, source: c.source, ytTitle: c.ytTitle || '', ytVideoId: c.ytVideoId || '', found: c.seen || Date.now(),
       };
     }
   } else {
@@ -435,7 +441,7 @@ async function addHls(tabId, t, key, c) {
       height: hint ? parseInt(hint[1], 10) : 0,
       label: hint ? `${hint[1]}p` : audioOnly ? tr('audio') : pl.live ? tr('live') : tr('stream'), audioOnly,
       mediaType: audioOnly ? 'audio' : 'video', headers: c.headers || {}, source: c.source,
-      ytTitle: c.ytTitle || '', ytVideoId: c.ytVideoId || '', found: Date.now(),
+      ytTitle: c.ytTitle || '', ytVideoId: c.ytVideoId || '', found: c.seen || Date.now(),
     };
   }
   persist();
@@ -496,7 +502,7 @@ async function addDash(tabId, t, key, c) {
       width: v.width, height: v.height, bandwidth: bw, codecs: [v.codecs, defaultAudio?.codecs].filter(Boolean).join(','),
       frameRate: v.frameRate, duration: mpd.duration, live: mpd.dynamic, drm: v.drm || !!defaultAudio?.drm,
       mediaType: 'video', label: qualityLabel(v), estSize: mpd.duration && bw ? (mpd.duration * bw) / 8 : 0,
-      audioName: defaultAudio?.lang || '', headers: c.headers || {}, source: c.source, found: Date.now(),
+      audioName: defaultAudio?.lang || '', headers: c.headers || {}, source: c.source, found: c.seen || Date.now(),
     };
   }
   for (const lang of audioLangs) {
@@ -509,7 +515,7 @@ async function addDash(tabId, t, key, c) {
       bandwidth: a.bandwidth, codecs: a.codecs, duration: mpd.duration, live: mpd.dynamic, drm: a.drm, mediaType: 'audio',
       label: `${tr('audio')}${a.lang ? ' · ' + a.lang : ''}${a.label ? ' · ' + a.label : ''}`,
       estSize: mpd.duration && a.bandwidth ? (mpd.duration * a.bandwidth) / 8 : 0,
-      headers: c.headers || {}, source: c.source, found: Date.now(),
+      headers: c.headers || {}, source: c.source, found: c.seen || Date.now(),
     };
   }
   persist();
@@ -704,17 +710,70 @@ function syncYoutubeItems(tabId, t, videoId) {
 
 // ------------------------------------------------------------------ жизненный цикл вкладок
 
-const stripHash = (u) => (u || '').split('#')[0];
+/**
+ * Адрес страницы без якоря. Якорь — часть адреса только у SPA с маршрутизацией по хэшу
+ * («#/video/1», «#!/video/1»): обычный якорь («#comments») страницу не меняет.
+ */
+function pageKey(u) {
+  const [base, hash = ''] = String(u || '').split('#');
+  return /^[/!]/.test(hash) ? `${base}#${hash}` : base;
+}
+
+// Сайт с клиентским рендерингом (SPA) успевает запросить видео новой страницы чуть раньше,
+// чем сменит адрес: найденное за эти миллисекунды до перехода относится уже к новой странице.
+const NAV_GRACE = 2500;
+
+/** Убирает видео, найденные до перехода (кроме YouTube: там свой учёт роликов). */
+function dropStale(t, navAt) {
+  let removed = 0;
+  for (const [id, it] of Object.entries(t.items)) {
+    if (it.source === 'yt' || (it.found || 0) >= navAt - NAV_GRACE) continue;
+    delete t.items[id];
+    removed++;
+  }
+  if (removed) {
+    // медиаплейлисты убранных мастеров снова можно найти как самостоятельные
+    const alive = new Set();
+    for (const it of Object.values(t.items)) {
+      alive.add(it.key);
+      if (it.audioUrl) alive.add(dedupeKey(it.audioUrl));
+    }
+    t.children = t.children.filter((k) => alive.has(k));
+  }
+  return removed;
+}
+
+/**
+ * Переход внутри SPA (history.pushState, маршрут в хэше): страница не перезагружалась,
+ * поэтому сбрасываем только найденное для прежнего адреса и просим скрипты страницы
+ * (во всех фреймах) заново сообщить, какие видео сейчас на ней есть.
+ */
+function softNavigate(tabId, t, url) {
+  t.navAt = Date.now();
+  t.url = url;
+  if (!isYoutubeUrl(url)) t.thumb = ''; // на YouTube обложку задают данные плеера
+  dropStale(t, t.navAt);
+  updateBadge(tabId);
+  if (!isYoutubeUrl(url)) {
+    Promise.resolve()
+      .then(() => chrome.tabs.sendMessage(tabId, { cmd: 'saveitlocal:rescan' }))
+      .catch(() => { /* на странице нет скрипта (служебная страница, магазин) */ });
+  }
+}
 
 chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
   await ready;
   const t = state.tabs[tabId];
-  if (info.status === 'loading' && info.url && t && stripHash(info.url) !== stripHash(t.url)) {
-    // новая страница — сбрасываем найденное (заголовки хостов оставляем: CDN часто те же)
-    const hosts = t.hosts;
-    delete state.tabs[tabId];
-    tabState(tabId).hosts = hosts;
-    updateBadge(tabId);
+  if (info.url && t && pageKey(info.url) !== pageKey(t.url)) {
+    if (info.status === 'loading') {
+      // новая страница — сбрасываем найденное (заголовки хостов оставляем: CDN часто те же)
+      const hosts = t.hosts;
+      delete state.tabs[tabId];
+      tabState(tabId).hosts = hosts;
+      updateBadge(tabId);
+    } else {
+      softNavigate(tabId, t, info.url);
+    }
   }
   const ts = tabState(tabId);
   if (tab.url) ts.url = tab.url;
@@ -1506,7 +1565,15 @@ async function handleMessage(msg, sender) {
       if (tabId == null || tabId < 0) return {};
       const t = tabState(tabId);
       if (msg.isTop) {
-        if (msg.thumb) t.thumb = msg.thumb;
+        // скрипт страницы мог заметить смену адреса раньше браузера (SPA). Адрес должен
+        // совпадать с текущим адресом вкладки: запоздавшее сообщение ушедшей страницы не в счёт
+        const now = msg.pageUrl && pageKey(msg.pageUrl);
+        if (now && sender.tab?.url && now !== pageKey(sender.tab.url)) return {}; // сообщение ушедшей страницы
+        if (now && t.url && now !== pageKey(t.url) && /^https?:/i.test(msg.pageUrl)) {
+          softNavigate(tabId, t, msg.pageUrl);
+        }
+        // og:image YouTube после перехода остаётся от прежнего ролика: там обложка из данных плеера
+        if (msg.thumb && !(isYoutubeUrl(t.url) && t.thumb)) t.thumb = msg.thumb;
         if (msg.title && !t.title) t.title = msg.title;
       }
       for (const m of msg.media || []) {

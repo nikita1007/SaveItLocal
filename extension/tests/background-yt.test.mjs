@@ -13,6 +13,7 @@ const downloads = [];
 let downloadSeq = 1;
 const nativePorts = [];
 const nativeOneShot = [];
+const tabMessages = []; // chrome.tabs.sendMessage: просьбы скриптам страниц
 let pickedFolder = 'C:\\Видео\\YouTube';
 let pongExtra = {}; // что ещё сообщает помощник в ответ на ping (например, features)
 const COOKIE_JAR = [
@@ -67,6 +68,9 @@ globalThis.chrome = {
   i18n: { getUILanguage: () => 'ru' },
   tabs: {
     TAB_ID_NONE: -1,
+    async sendMessage(tabId, msg) {
+      tabMessages.push({ tabId, msg });
+    },
     onUpdated: { addListener: (cb) => (listeners.updated = cb) },
     onRemoved: { addListener() {} },
   },
@@ -158,6 +162,9 @@ https://rr1---sn-x.googlevideo.com/videoplayback/id/live1/itag/136/sq/11/seg.ts
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   const u = String(url);
+  if (u.startsWith('https://spa.test/')) {
+    return new Response(null, { status: 200, headers: { 'content-type': 'video/mp4', 'content-length': '5000000' } });
+  }
   if (u.includes('hls_variant') || u.includes('hls_playlist')) {
     return new Response(u.includes('/index.m3u8') ? HLS_MEDIA : HLS_MASTER, {
       status: 200,
@@ -690,4 +697,102 @@ test('другие сайты: форматы yt-dlp для страницы и 
   await dispatch({ cmd: 'cancel', jobId: r2.job.id });
 
   await assert.rejects(() => dispatch({ cmd: 'ytdlpUrl', tabId: TAB, source: 'item', itemId: 'nope' }), /больше не доступно/);
+});
+
+// ---------------------------------------------------------------- сайты с клиентским рендерингом (SPA)
+
+const SPA = 'https://spa.test';
+
+async function spaOpen(tabId, url, title) {
+  await listeners.updated(tabId, { status: 'loading', url }, { url, title });
+  await listeners.updated(tabId, { status: 'complete' }, { url, title });
+}
+
+function spaMedia(tabId, tabUrl, pageUrl, files, thumb = '') {
+  return dispatch({
+    cmd: 'pageMedia', media: files.map((f) => ({ url: `${SPA}/v/${f}` })), isTop: true, thumb, title: '', pageUrl,
+  }, { tab: { id: tabId, url: tabUrl }, url: pageUrl });
+}
+
+async function spaState(tabId) {
+  await tick();
+  const { state } = await dispatch({ cmd: 'getState', tabId });
+  return { urls: state.items.map((i) => i.url.replace(`${SPA}/v/`, '')).sort(), tab: state.tab };
+}
+
+/** Выполнить fn так, будто прошло ms миллисекунд с момента находки видео. */
+async function later(ms, fn) {
+  const realNow = Date.now;
+  Date.now = () => realNow() + ms;
+  try {
+    return await fn();
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+test('SPA: переход без перезагрузки убирает видео прежней страницы и просит искать заново', async () => {
+  const TAB = 31;
+  await spaOpen(TAB, `${SPA}/watch/1`, 'Видео 1');
+  await spaMedia(TAB, `${SPA}/watch/1`, `${SPA}/watch/1`, ['1.mp4'], `${SPA}/1.jpg`);
+  assert.deepEqual((await spaState(TAB)).urls, ['1.mp4']);
+
+  await later(10000, async () => {
+    tabMessages.length = 0;
+    // history.pushState: браузер сообщает новый адрес без status: 'loading'
+    await listeners.updated(TAB, { url: `${SPA}/watch/2` }, { url: `${SPA}/watch/2`, title: 'Видео 1' });
+    let st = await spaState(TAB);
+    assert.deepEqual(st.urls, [], 'видео прежней страницы убрано');
+    assert.equal(st.tab.url, `${SPA}/watch/2`);
+    assert.equal(st.tab.thumb, '', 'обложка прежней страницы не показывается');
+    assert.deepEqual(tabMessages, [{ tabId: TAB, msg: { cmd: 'saveitlocal:rescan' } }]);
+
+    await listeners.updated(TAB, { title: 'Видео 2' }, { url: `${SPA}/watch/2`, title: 'Видео 2' });
+    await spaMedia(TAB, `${SPA}/watch/2`, `${SPA}/watch/2`, ['2.mp4'], `${SPA}/2.jpg`);
+    st = await spaState(TAB);
+    assert.deepEqual(st.urls, ['2.mp4']);
+    assert.equal(st.tab.title, 'Видео 2');
+    assert.equal(st.tab.thumb, `${SPA}/2.jpg`);
+  });
+});
+
+test('SPA: видео, найденное за мгновение до смены адреса, относится к новой странице', async () => {
+  const TAB = 32;
+  await spaOpen(TAB, `${SPA}/feed`, 'Лента');
+  await spaMedia(TAB, `${SPA}/feed`, `${SPA}/feed`, ['feed.mp4']);
+  await later(10000, async () => {
+    // сайт сначала загрузил видео нового маршрута, а потом вызвал pushState
+    await spaMedia(TAB, `${SPA}/feed`, `${SPA}/feed`, ['next.mp4']);
+    await listeners.updated(TAB, { url: `${SPA}/watch/9` }, { url: `${SPA}/watch/9` });
+    assert.deepEqual((await spaState(TAB)).urls, ['next.mp4']);
+  });
+});
+
+test('SPA: обычный якорь страницу не меняет, маршрут в хэше меняет', async () => {
+  const TAB = 33;
+  await spaOpen(TAB, `${SPA}/app`, 'Приложение');
+  await spaMedia(TAB, `${SPA}/app`, `${SPA}/app`, ['a.mp4']);
+  await later(10000, async () => {
+    await listeners.updated(TAB, { url: `${SPA}/app#comments` }, { url: `${SPA}/app#comments` });
+    assert.deepEqual((await spaState(TAB)).urls, ['a.mp4'], '#comments — та же страница');
+    await listeners.updated(TAB, { url: `${SPA}/app#/video/5` }, { url: `${SPA}/app#/video/5` });
+    assert.deepEqual((await spaState(TAB)).urls, [], '#/video/5 — другой маршрут');
+  });
+});
+
+test('SPA: скрипт страницы замечает переход раньше браузера; запоздавшее сообщение старой страницы не в счёт', async () => {
+  const TAB = 34;
+  await spaOpen(TAB, `${SPA}/watch/1`, 'Видео 1');
+  await spaMedia(TAB, `${SPA}/watch/1`, `${SPA}/watch/1`, ['1.mp4']);
+  await later(10000, async () => {
+    await spaMedia(TAB, `${SPA}/watch/3`, `${SPA}/watch/3`, ['3.mp4']);
+    let st = await spaState(TAB);
+    assert.deepEqual(st.urls, ['3.mp4']);
+    assert.equal(st.tab.url, `${SPA}/watch/3`);
+    // вкладка уже на /watch/3, а сообщение пришло от /watch/1
+    await spaMedia(TAB, `${SPA}/watch/3`, `${SPA}/watch/1`, ['old.mp4']);
+    st = await spaState(TAB);
+    assert.equal(st.tab.url, `${SPA}/watch/3`, 'адрес вкладки не откатился');
+    assert.deepEqual(st.urls, ['3.mp4'], 'видео ушедшей страницы не добавлено');
+  });
 });
