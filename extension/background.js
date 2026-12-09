@@ -407,7 +407,7 @@ async function addHls(tabId, t, key, c) {
         frameRate: v.frameRate, duration: info.duration, live: info.live, drm: info.drm, mediaType: 'video',
         label: qualityLabel(v), estSize: info.duration && v.bandwidth ? (info.duration * v.bandwidth) / 8 : 0,
         audioName: audio ? audio.name || audio.language : '', headers: c.headers || {}, source: c.source,
-        ytTitle: c.ytTitle || '', found: Date.now(),
+        ytTitle: c.ytTitle || '', ytVideoId: c.ytVideoId || '', found: Date.now(),
       };
     }
     // Отдельные аудиодорожки
@@ -420,7 +420,7 @@ async function addHls(tabId, t, key, c) {
         id, key: dedupeKey(a.url), manifestKey: key, group, kind: 'hls', url: a.url, audioOnly: true,
         masterUrl: c.url, duration: info.duration, live: info.live, drm: info.drm, mediaType: 'audio',
         label: `${tr('audio')}${a.name ? ' · ' + a.name : ''}${a.language && a.language !== a.name ? ' (' + a.language + ')' : ''}`,
-        headers: c.headers || {}, source: c.source, ytTitle: c.ytTitle || '', found: Date.now(),
+        headers: c.headers || {}, source: c.source, ytTitle: c.ytTitle || '', ytVideoId: c.ytVideoId || '', found: Date.now(),
       };
     }
   } else {
@@ -435,7 +435,7 @@ async function addHls(tabId, t, key, c) {
       height: hint ? parseInt(hint[1], 10) : 0,
       label: hint ? `${hint[1]}p` : audioOnly ? tr('audio') : pl.live ? tr('live') : tr('stream'), audioOnly,
       mediaType: audioOnly ? 'audio' : 'video', headers: c.headers || {}, source: c.source,
-      ytTitle: c.ytTitle || '', found: Date.now(),
+      ytTitle: c.ytTitle || '', ytVideoId: c.ytVideoId || '', found: Date.now(),
     };
   }
   persist();
@@ -646,7 +646,7 @@ function addYoutubePlayerData(tabId, data) {
     st.hlsTried = true;
     handleCandidate(tabId, {
       url: meta.hlsUrl, kind: 'hls', mime: 'application/vnd.apple.mpegurl', size: 0,
-      source: 'yt', ytTitle: meta.title, headers: { referer: t.url },
+      source: 'yt', ytTitle: meta.title, ytVideoId: meta.videoId, headers: { referer: t.url },
     })
       .then(() => {
         const loaded = Object.values(t.items).some((it) => it.kind === 'hls' && it.source === 'yt');
@@ -807,6 +807,19 @@ async function startDownload(tabId, itemId) {
   if (item.needsPlay || !item.url) {
     throw new Error(item.note || tr('variantNoLink'));
   }
+  // Эфир YouTube: в ссылках на сегменты есть n-challenge, который решает только JS плеера,
+  // поэтому из браузера сегменты не скачать. Записывает помощник через yt-dlp.
+  const ytLive = item.source === 'yt' && item.live && /^[\w-]{1,32}$/.test(item.ytVideoId || '');
+  if (ytLive) {
+    // помощник могли обновить только что: без «live» в кэше спрашиваем его заново
+    await checkYtdlp(!ytdlpCanLive());
+    if (ytdlpCanLive()) {
+      return startYtdlpJob(tabId, {
+        url: ytWatchUrl(item.ytVideoId), title: item.ytTitle || t.title, live: true,
+        format: item.height ? { height: item.height } : null,
+      });
+    }
+  }
 
   const base = buildBaseName(item, t);
   const job = {
@@ -815,6 +828,7 @@ async function startDownload(tabId, itemId) {
     progress: { done: 0, total: 0, bytes: 0, estBytes: item.estSize || item.size || 0 },
     files: [], error: '', pageUrl: t.url,
   };
+  if (ytLive) job.ytLive = true; // без помощника пробуем сами, а при ошибке подскажем про помощник
   if (item.live && item.kind === 'dash') {
     job.status = 'error';
     job.error = tr('dashLiveUnsupported');
@@ -1155,7 +1169,7 @@ function checkYtdlp(force = false) {
   ytdlpChecking ||= Promise.resolve()
     .then(() => chrome.runtime.sendNativeMessage(NATIVE_HOST, { cmd: 'ping', lang: lang() }))
     .then((r) => (r?.type === 'pong'
-      ? { ok: true, version: r.ytdlp || '', hostVersion: r.version || '', error: '' }
+      ? { ok: true, version: r.ytdlp || '', hostVersion: r.version || '', features: Array.isArray(r.features) ? r.features : [], error: '' }
       : { ok: false, version: '', error: r?.message || tr('helperBadReply') }))
     .catch((e) => ({ ok: false, version: '', error: nativeErrorText(e?.message) }))
     .then((s) => {
@@ -1182,6 +1196,11 @@ function versionAtLeast(a, b) {
 /** Помощник 2.1+ умеет паузу (останавливает yt-dlp, не удаляя недокачанное). */
 function ytdlpCanPause() {
   return !!ytdlpStatus?.ok && versionAtLeast(ytdlpStatus.hostVersion, '2.1.0');
+}
+
+/** Помощник умеет записывать эфир через yt-dlp (команда stop заканчивает запись). */
+function ytdlpCanLive() {
+  return !!ytdlpStatus?.ok && !!ytdlpStatus.features?.includes('live');
 }
 
 /** Отмена yt-dlp на паузе: процесса нет, недокачанное удаляет хост по списку файлов. */
@@ -1215,9 +1234,13 @@ function onNativeMessage(jobId, m) {
   }
   // итог, пришедший уже после нажатия паузы, тоже принимаем
   if (!YTDLP_ACTIVE.includes(job.status) && !(job.status === 'paused' && m?.type !== 'progress')) return;
-  if (m?.type === 'progress') {
+  if (m?.type === 'progress' && m.phase === 'live') {
+    // запись эфира: размер записанного и сколько идёт запись
+    job.status = 'running';
+    job.progress = { ...job.progress, bytes: m.bytes || 0, duration: Number(m.elapsed) || 0, live: true, phase: 'live' };
+  } else if (m?.type === 'progress') {
     job.status = m.phase === 'mux' ? 'muxing' : 'running';
-    job.progress = { ...job.progress, bytes: m.bytes || 0, estBytes: m.total || 0, phase: m.phase };
+    job.progress = { ...job.progress, bytes: m.bytes || 0, estBytes: m.total || 0, phase: m.phase, live: false };
   } else if (m?.type === 'done') {
     job.status = 'done';
     job.finished = Date.now();
@@ -1373,7 +1396,7 @@ async function startYtdlp(tabId, videoId, audioOnly, format = null) {
  * Загрузка через yt-dlp по любому адресу: страница ролика (yt-dlp сам найдёт видео) или
  * прямая ссылка на поток HLS/DASH (тогда fileTitle — название страницы для имени файла).
  */
-async function startYtdlpJob(tabId, { url, referer = '', title = '', fileTitle = '', audioOnly = false, format = null }) {
+async function startYtdlpJob(tabId, { url, referer = '', title = '', fileTitle = '', audioOnly = false, format = null, live = false }) {
   await ready;
   if (!/^https?:\/\//i.test(url || '')) throw new Error(tr('badVideoId'));
   const t = state.tabs[tabId];
@@ -1393,8 +1416,8 @@ async function startYtdlpJob(tabId, { url, referer = '', title = '', fileTitle =
   const job = {
     id: newId('j'), tabId, itemId: '', kind: 'ytdlp', title: sanitizeFilename(title || fileTitle || t?.title || url),
     label: ytdlpLabel(audioOnly, fmt, maxHeight),
-    live: false, status: 'queued', started: false, created: Date.now(),
-    progress: { done: 0, total: 0, bytes: 0, estBytes: 0 }, files: [], error: '', pageUrl: t?.url || '',
+    live: !!live, status: 'queued', started: false, created: Date.now(),
+    progress: { done: 0, total: 0, bytes: 0, estBytes: 0, live: !!live }, files: [], error: '', pageUrl: t?.url || '',
     // запрос запоминаем целиком: после паузы yt-dlp запускается с ним же и докачивает файлы
     launch: {
       req: {
@@ -1408,10 +1431,13 @@ async function startYtdlpJob(tabId, { url, referer = '', title = '', fileTitle =
         subfolder: settings.subfolder || '',
         outDir: settings.ytdlpDir || '',
         concurrency: settings.concurrency,
+        live: !!live,
       },
     },
   };
   state.jobs[job.id] = job;
+  // эфир очереди не ждёт: пропущенное время уже не записать
+  if (live) await launchJob(job);
   persist();
   await pump(); // есть свободное место — задача уходит в работу сразу
   return job;
@@ -1516,7 +1542,7 @@ async function handleMessage(msg, sender) {
       const job = state.jobs[msg.jobId];
       if (job && job.status !== 'cancelled') {
         job.status = 'error';
-        job.error = msg.error;
+        job.error = job.ytLive ? `${msg.error}. ${tr('ytLiveNeedsHelper')}` : msg.error;
         notify(job, false);
         persist();
       }
@@ -1538,9 +1564,18 @@ async function handleMessage(msg, sender) {
     case 'resume':
       resumeJob(msg.jobId);
       return {};
-    case 'stopLive':
+    case 'stopLive': {
+      const job = state.jobs[msg.jobId];
+      if (job?.kind === 'ytdlp') {
+        // помощник завершит yt-dlp и соберёт записанное в MP4, итог придёт сообщением done
+        try {
+          nativePorts.get(msg.jobId)?.postMessage({ cmd: 'stop' });
+        } catch { /* хост уже закрылся */ }
+        return {};
+      }
       await toOffscreen({ cmd: 'stop', jobId: msg.jobId }).catch(() => {});
       return {};
+    }
     case 'removeJob':
       delete state.jobs[msg.jobId];
       persist();

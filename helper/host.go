@@ -22,6 +22,11 @@ import (
 )
 
 const hostVersion = "2.1.0" // 2.1: пауза (pause) и удаление недокачанного после паузы (discard)
+
+// hostFeatures — что умеет помощник сверх базового протокола (расширение смотрит сюда, а не на
+// номер версии): live — запись эфира через yt-dlp и команда stop.
+var hostFeatures = []string{"pause", "live"}
+
 const maxMessage = 64 << 20
 
 // Config — пути к программам; пишет установщик в config.json рядом с .exe.
@@ -139,7 +144,7 @@ func runHost(in io.Reader, out io.Writer) int {
 func (h *Host) handle(req Request) {
 	switch req.Cmd {
 	case "ping":
-		h.send(map[string]any{"type": "pong", "version": hostVersion, "ytdlp": ytdlpVersion(h.cfg), "platform": platformName})
+		h.send(map[string]any{"type": "pong", "version": hostVersion, "features": hostFeatures, "ytdlp": ytdlpVersion(h.cfg), "platform": platformName})
 	case "download":
 		h.dlMu.Lock()
 		defer h.dlMu.Unlock()
@@ -173,6 +178,13 @@ func (h *Host) handle(req Request) {
 		h.dlMu.Lock()
 		if h.dl != nil {
 			h.dl.Pause()
+		}
+		h.dlMu.Unlock()
+	case "stop":
+		// закончить запись эфира: yt-dlp завершается, записанное собирается в MP4
+		h.dlMu.Lock()
+		if h.dl != nil {
+			h.dl.Stop()
 		}
 		h.dlMu.Unlock()
 	case "discard":
@@ -219,6 +231,7 @@ type Download struct {
 	cmd       *exec.Cmd
 	cancelled bool
 	paused    bool // остановлена паузой: недокачанное не удаляем
+	stopped   bool // запись эфира закончена пользователем: записанное сохраняем
 	finished  bool
 }
 
@@ -243,6 +256,23 @@ func (d *Download) Pause() {
 	d.paused = true
 	d.mu.Unlock()
 	d.Cancel()
+}
+
+// Stop — закончить запись эфира (для обычной загрузки ничего не делает).
+func (d *Download) Stop() {
+	if !d.req.Live {
+		return
+	}
+	d.mu.Lock()
+	d.stopped = true
+	d.mu.Unlock()
+	d.Cancel()
+}
+
+func (d *Download) isStopped() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.stopped
 }
 
 func (d *Download) isPaused() bool {
@@ -284,7 +314,7 @@ func (d *Download) run() map[string]any {
 	maybeUpdateYtDlp(h.cfg)
 	var partials []string // файлы, которые yt-dlp начал писать (их убираем после отмены)
 	defer func() {
-		if d.isCancelled() && !d.isPaused() {
+		if d.isCancelled() && !d.isPaused() && !d.isStopped() {
 			removePartials(outDir, videoIDOf(d.req.URL))
 			removeFiles(partials)
 		}
@@ -339,6 +369,16 @@ func (d *Download) run() map[string]any {
 
 	var errs, hints []string
 	path := ""
+	var destMu sync.Mutex
+	dest := "" // файл, который yt-dlp пишет сейчас
+	stopWatch, watchDone := make(chan struct{}), make(chan struct{})
+	if d.req.Live {
+		go d.watchLive(watchDone, func() string {
+			destMu.Lock()
+			defer destMu.Unlock()
+			return dest
+		}, stopWatch)
+	}
 	last := time.Time{}
 	sc := bufio.NewScanner(pr)
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
@@ -358,7 +398,11 @@ func (d *Download) run() map[string]any {
 		case strings.HasPrefix(line, "SILF "):
 			path = line[5:]
 		case strings.HasPrefix(line, "[download] Destination: "):
-			partials = append(partials, strings.TrimPrefix(line, "[download] Destination: "))
+			p := strings.TrimPrefix(line, "[download] Destination: ")
+			partials = append(partials, p)
+			destMu.Lock()
+			dest = p
+			destMu.Unlock()
 		case strings.HasPrefix(line, "ERROR:"):
 			errs = append(errs, strings.TrimSpace(line[6:]))
 		case strings.HasPrefix(line, "WARNING:") && hintWarning.MatchString(line):
@@ -366,7 +410,14 @@ func (d *Download) run() map[string]any {
 		}
 	}
 	pr.Close()
+	close(stopWatch) // прогресс записи больше не нужен: дальше сборка файла или итог
+	if d.req.Live {
+		<-watchDone // последнее сообщение о записи уходит раньше итога
+	}
 	waitErr := cmd.Wait()
+	if d.isStopped() {
+		return d.finishLive(dest, log)
+	}
 	if d.isPaused() {
 		return pausedMsg(partials)
 	}

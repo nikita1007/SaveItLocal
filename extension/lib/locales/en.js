@@ -23,6 +23,7 @@ export default {
   ytSabr: 'YouTube serves this quality only over SABR, so it cannot be downloaded',
   liveSabr: 'The stream is served over SABR, recording is not available',
   liveNoHls: 'Could not get the HLS manifest of the stream',
+  ytLiveNeedsHelper: 'YouTube live streams are recorded by the yt-dlp helper: install or update it (SaveItLocal-Setup.exe)',
   mediaGone: 'This media is no longer available. Reload the page',
   drmBlocked: 'The video is DRM-protected and cannot be downloaded',
   variantNoLink: 'There is no link for this variant yet. Play the video in this quality and try again',

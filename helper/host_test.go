@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -650,4 +651,99 @@ func TestHostPauseAndDiscard(t *testing.T) {
 	if r["removed"].(float64) < 1 {
 		t.Errorf("%v", r)
 	}
+}
+
+// fakeFFmpeg — поддельный ffmpeg в отдельной папке: копирует вход в выход и пишет аргументы
+// в ffmpeg.json; с FAKE_FFMPEG_FAIL=1 завершается с ошибкой.
+func fakeFFmpeg(t *testing.T) string {
+	dir := t.TempDir()
+	script := `#!/usr/bin/env python3
+import json, os, shutil, sys
+args = sys.argv[1:]
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ffmpeg.json'), 'w') as f:
+    json.dump(args, f)
+if os.environ.get('FAKE_FFMPEG_FAIL'):
+    print('Invalid data found when processing input', file=sys.stderr)
+    sys.exit(1)
+shutil.copyfile(args[args.index('-i') + 1], args[-1])
+`
+	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// Эфир: yt-dlp пишет MPEG-TS в .part, хост раз в секунду сообщает размер и длительность,
+// а по stop завершает yt-dlp и собирает записанное в MP4 (или оставляет .ts, если ffmpeg
+// не справился).
+func TestHostLiveStop(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ffmpegFails=%v", fail), func(t *testing.T) {
+			cfg, tmp, out := testCfg(t)
+			cfg.FFmpeg = fakeFFmpeg(t)
+			env := map[string]string{"FAKE_YTDLP_LOG": filepath.Join(tmp, "fake.json"), "FAKE_YTDLP_MODE": "live", "FAKE_FFMPEG_FAIL": ""}
+			if fail {
+				env["FAKE_FFMPEG_FAIL"] = "1"
+			}
+			c := startHost(t, cfg, env)
+			c.send(map[string]any{"cmd": "download", "url": "https://www.youtube.com/watch?v=abc123", "cookies": testCookies,
+				"live": true, "format": map[string]any{"height": 720}, "lang": "ru"})
+			for {
+				m, _ := c.until("progress")
+				if m["phase"] == "live" && m["bytes"].(float64) > 0 {
+					break
+				}
+			}
+			c.send(map[string]any{"cmd": "stop"})
+			m, seen := c.until("done")
+			if c.close() != 0 {
+				t.Fatal("хост завершился с ошибкой")
+			}
+			want := filepath.Join(out, "Эфир [abc123].mp4")
+			if fail {
+				want = filepath.Join(out, "Эфир [abc123].ts")
+			}
+			if m["path"] != want {
+				t.Fatalf("path = %v, want %s (%v)", m["path"], want, seen)
+			}
+			st, err := os.Stat(want)
+			if err != nil || st.Size() == 0 || int64(m["size"].(float64)) != st.Size() {
+				t.Fatalf("файл записи: %v %v", err, m)
+			}
+			if _, err := os.Stat(filepath.Join(out, "Эфир [abc123].mp4.part")); !os.IsNotExist(err) {
+				t.Error(".part остался после сборки")
+			}
+			if fail {
+				if _, err := os.Stat(filepath.Join(out, "Эфир [abc123].mp4")); !os.IsNotExist(err) {
+					t.Error("после ошибки ffmpeg остался недособранный MP4")
+				}
+			}
+			args := strings.Join(readFakeLog(t, filepath.Join(tmp, "fake.json")).Args, " ")
+			if !strings.Contains(args, "-f b[height<=720]/b --hls-use-mpegts") {
+				t.Errorf("аргументы yt-dlp: %s", args)
+			}
+			ff, _ := os.ReadFile(filepath.Join(cfg.FFmpeg, "ffmpeg.json"))
+			if !strings.Contains(string(ff), `"-c", "copy"`) {
+				t.Errorf("ffmpeg должен пересобирать без перекодирования: %s", ff)
+			}
+		})
+	}
+}
+
+// stop без записи эфира ничего не делает, а pong сообщает, что помощник умеет записывать эфир.
+func TestHostLiveFeatureAndStopIgnored(t *testing.T) {
+	cfg, tmp, _ := testCfg(t)
+	c := startHost(t, cfg, map[string]string{"FAKE_YTDLP_LOG": filepath.Join(tmp, "fake.json")})
+	c.send(map[string]any{"cmd": "ping"})
+	m, _ := c.until("pong")
+	if !strings.Contains(fmt.Sprint(m["features"]), "live") {
+		t.Fatalf("pong: %v", m)
+	}
+	c.send(map[string]any{"cmd": "download", "url": "https://www.youtube.com/watch?v=abc123", "cookies": testCookies})
+	c.until("progress")
+	c.send(map[string]any{"cmd": "stop"})
+	if m, _ := c.until("done"); !strings.HasSuffix(m["path"].(string), "Ролик [abc123].mp4") {
+		t.Fatalf("обычная загрузка после stop: %v", m)
+	}
+	c.close()
 }

@@ -47,7 +47,7 @@
 | HLS (`.m3u8`), including AES-128 and fMP4 | parallel segments, muxed into MP4 |
 | DASH (`.mpd`) | video and audio muxed into MP4 (fallback: MKV) |
 | HLS live streams | recorded until stopped |
-| YouTube | progressive formats in the browser; every quality via the yt-dlp helper |
+| YouTube | progressive formats in the browser; every quality and live recording via the yt-dlp helper |
 | Other sites supported by yt-dlp | via the helper, MP4 of any size |
 
 ## Installation

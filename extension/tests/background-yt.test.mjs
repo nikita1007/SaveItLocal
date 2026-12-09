@@ -14,6 +14,7 @@ let downloadSeq = 1;
 const nativePorts = [];
 const nativeOneShot = [];
 let pickedFolder = 'C:\\Видео\\YouTube';
+let pongExtra = {}; // что ещё сообщает помощник в ответ на ping (например, features)
 const COOKIE_JAR = [
   { domain: '.youtube.com', name: 'SAPISID', value: 's1', path: '/', secure: true, httpOnly: false, hostOnly: false, expirationDate: 1900000000 },
   { domain: 'www.youtube.com', name: 'PREF', value: 'p', path: '/', secure: true, httpOnly: true, hostOnly: true },
@@ -91,7 +92,7 @@ globalThis.chrome = {
     },
     async sendNativeMessage(name, msg) {
       nativeOneShot.push({ name, msg });
-      if (msg.cmd === 'ping') return { type: 'pong', version: '1.0.0', ytdlp: '2026.11.20' };
+      if (msg.cmd === 'ping') return { type: 'pong', version: '1.0.0', ytdlp: '2026.11.20', ...pongExtra };
       if (msg.cmd === 'formats') {
         return {
           type: 'formats', id: 'vid1', formats: [
@@ -318,9 +319,65 @@ test('прямой эфир: hlsManifestUrl становится HLS-вариа�
   assert.equal(hls[0].source, 'yt');
   assert.ok(hls[0].height === 720 || hls[0].bandwidth > 0);
 
+  // старый помощник эфир не пишет: пробуем записать сами, а ошибка подсказывает про помощник
   const r = await dispatch({ cmd: 'download', tabId: 7, itemId: hls[0].id });
   assert.equal(r.job.kind, 'hls');
   assert.equal(r.job.live, true);
+  await dispatch({ cmd: 'jobFailed', jobId: r.job.id, error: 'Не удалось скачать ни одного сегмента эфира' });
+  const job = (await dispatch({ cmd: 'getState', tabId: 7 })).state.jobs.find((j) => j.id === r.job.id);
+  assert.match(job.error, /ни одного сегмента.*помощник yt-dlp.*SaveItLocal-Setup\.exe/);
+});
+
+test('эфир YouTube записывает помощник через yt-dlp, «Стоп» заканчивает запись', async () => {
+  pongExtra = { features: ['pause', 'live'] };
+  try {
+    await dispatch({
+      cmd: 'ytPlayer',
+      data: {
+        videoDetails: { videoId: 'live3', title: 'Эфир из Грузии', isLive: true },
+        streamingData: { hlsManifestUrl: 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/live3/x' },
+      },
+    }, { tab: { id: 11 }, url: 'https://www.youtube.com/watch?v=live3' });
+    await tick();
+    const { state } = await dispatch({ cmd: 'getState', tabId: 11 });
+    const item = state.items.find((i) => i.kind === 'hls' && i.live);
+    assert.equal(item.ytVideoId, 'live3');
+
+    const r = await dispatch({ cmd: 'download', tabId: 11, itemId: item.id });
+    assert.equal(r.job.kind, 'ytdlp');
+    assert.equal(r.job.live, true);
+    assert.equal(r.job.status, 'running', 'эфир очереди не ждёт');
+    assert.equal(r.job.title, 'Эфир из Грузии');
+    const port = nativePorts.at(-1);
+    const req = port.posted[0];
+    assert.equal(req.cmd, 'download');
+    assert.equal(req.url, 'https://www.youtube.com/watch?v=live3');
+    assert.equal(req.live, true);
+    assert.equal(req.format.height, 720);
+    assert.ok(req.cookies.some((c) => c.name === 'SAPISID'), 'cookie YouTube уходят yt-dlp');
+
+    port.emit({ type: 'progress', phase: 'live', bytes: 5000, elapsed: 12 });
+    let job = (await dispatch({ cmd: 'getState', tabId: 11 })).state.jobs.find((j) => j.id === r.job.id);
+    assert.equal(job.status, 'running');
+    assert.equal(job.progress.live, true);
+    assert.equal(job.progress.duration, 12);
+    assert.equal(job.progress.bytes, 5000);
+    assert.equal(job.canPause, false, 'эфир на паузу не ставится');
+
+    await dispatch({ cmd: 'stopLive', jobId: r.job.id });
+    assert.deepEqual(port.posted.at(-1), { cmd: 'stop' });
+    assert.equal(port.disconnected, false, 'соединение ждёт итога: помощник собирает MP4');
+
+    port.emit({ type: 'progress', phase: 'mux', bytes: 5000, total: 5000 });
+    job = (await dispatch({ cmd: 'getState', tabId: 11 })).state.jobs.find((j) => j.id === r.job.id);
+    assert.equal(job.status, 'muxing');
+    port.emit({ type: 'done', path: 'C:\\Users\\u\\Downloads\\Эфир из Грузии [live3].mp4', winPath: 'C:\\x.mp4', size: 5000 });
+    job = (await dispatch({ cmd: 'getState', tabId: 11 })).state.jobs.find((j) => j.id === r.job.id);
+    assert.equal(job.status, 'done');
+    assert.deepEqual(job.files, [{ ext: 'mp4', size: 5000 }]);
+  } finally {
+    pongExtra = {};
+  }
 });
 
 test('эфир без HLS-манифеста честно помечается как недоступный', async () => {

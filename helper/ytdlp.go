@@ -58,6 +58,7 @@ type Request struct {
 	Referer     string     `json:"referer"` // страница, с которой открыто видео (многие CDN без неё отказывают)
 	Title       string     `json:"title"`   // имя файла для прямых ссылок на поток (у них нет своего названия)
 	Paths       []string   `json:"paths"`   // discard: файлы, которые yt-dlp писал до паузы
+	Live        bool       `json:"live"`    // запись прямого эфира: до команды stop или конца эфира
 }
 
 var (
@@ -245,6 +246,10 @@ func downloadArgs(cfg Config, req Request, cookieFile, outDir, pathFile string) 
 		args = append(args, "--ffmpeg-location", cfg.FFmpeg)
 	}
 	sel := formatSelector(req)
+	if req.Live && !req.AudioOnly {
+		// эфир: один готовый поток в MPEG-TS, чтобы запись можно было прервать в любой момент
+		return append(args, "-f", liveSelector(req), "--hls-use-mpegts", "--", req.URL)
+	}
 	if req.AudioOnly {
 		args = append(args, "-f", sel)
 	} else {

@@ -42,6 +42,16 @@ if mode == 'error':
     print('ERROR: [youtube] abc123: Sign in to confirm you’re not a bot', flush=True)
     sys.exit(1)
 
+if mode == 'live':
+    # эфир: ffmpeg пишет MPEG-TS в .part, пока процесс не завершат
+    dest = os.path.join(out_dir, 'Эфир [abc123].mp4')
+    print('[download] Destination: ' + dest, flush=True)
+    with open(dest + '.part', 'wb') as f:
+        while True:
+            f.write(b'TS' * 512)
+            f.flush()
+            time.sleep(0.05)
+
 steps = 200 if mode == 'slow' else 3
 if mode == 'slow':
     # недокачанная дорожка, которую хост должен убрать после отмены
