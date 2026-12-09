@@ -162,8 +162,13 @@ https://rr1---sn-x.googlevideo.com/videoplayback/id/live1/itag/136/sq/11/seg.ts
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   const u = String(url);
-  if (u.startsWith('https://spa.test/')) {
-    return new Response(null, { status: 200, headers: { 'content-type': 'video/mp4', 'content-length': '5000000' } });
+  if (u.startsWith('https://music.test/') && u.endsWith('.m3u8')) {
+    const body = '#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nseg0.ts\n#EXTINF:10,\nseg1.ts\n#EXT-X-ENDLIST\n';
+    return new Response(body, { status: 200, headers: { 'content-type': 'application/vnd.apple.mpegurl' } });
+  }
+  if (u.startsWith('https://spa.test/') || u.startsWith('https://music.test/')) {
+    const type = u.endsWith('.mp3') ? 'audio/mpeg' : 'video/mp4';
+    return new Response(null, { status: 200, headers: { 'content-type': type, 'content-length': '5000000' } });
   }
   if (u.includes('hls_variant') || u.includes('hls_playlist')) {
     return new Response(u.includes('/index.m3u8') ? HLS_MEDIA : HLS_MASTER, {
@@ -795,4 +800,92 @@ test('SPA: скрипт страницы замечает переход ран�
     assert.equal(st.tab.url, `${SPA}/watch/3`, 'адрес вкладки не откатился');
     assert.deepEqual(st.urls, ['3.mp4'], 'видео ушедшей страницы не добавлено');
   });
+});
+
+// ---------------------------------------------------------------- музыка
+
+const MUSIC = 'https://music.test';
+
+function playing(tabId, url, track) {
+  return dispatch({ cmd: 'nowPlaying', track, pageUrl: url }, { tab: { id: tabId, url }, url, frameId: 0 });
+}
+
+test('музыка: трек из Media Session даёт имя файла «Исполнитель - Трек» и теги', async () => {
+  const TAB = 41;
+  const page = `${MUSIC}/album/1`;
+  await spaOpen(TAB, page, 'Музыка');
+  await playing(TAB, page, { title: 'Песня', artist: 'Исполнитель', album: 'Альбом', artwork: `${MUSIC}/cover.jpg` });
+  await dispatch({ cmd: 'pageMedia', media: [{ url: `${MUSIC}/t/1/index.m3u8` }], isTop: true, thumb: '', title: '', pageUrl: page },
+    { tab: { id: TAB, url: page }, url: page });
+  await tick();
+  const { state } = await dispatch({ cmd: 'getState', tabId: TAB });
+  assert.equal(state.tab.track.title, 'Песня');
+  assert.equal(state.tab.track.artwork, `${MUSIC}/cover.jpg`);
+  const item = state.items.find((i) => i.kind === 'hls');
+  assert.equal(item.track.artist, 'Исполнитель');
+
+  sent.length = 0;
+  const r = await dispatch({ cmd: 'download', tabId: TAB, itemId: item.id });
+  assert.equal(r.job.title, 'Исполнитель - Песня', 'качество к имени трека не добавляется');
+  const start = sent.find((m) => m.target === 'offscreen' && m.cmd === 'start');
+  assert.deepEqual(start.spec.tags, { title: 'Песня', artist: 'Исполнитель', album: 'Альбом' });
+});
+
+test('музыка: заранее подгруженный трек получает своё название, когда начнёт играть; играющий трек переживает переход', async () => {
+  const TAB = 42;
+  const page = `${MUSIC}/playlist/7`;
+  await spaOpen(TAB, page, 'Плейлист');
+  await playing(TAB, page, { title: 'Первая', artist: 'Группа' });
+  await spaMedia(TAB, page, page, ['first.mp3']);
+  await later(60000, async () => {
+    // через минуту плеер подгружает следующий трек, а Media Session ещё показывает первый
+    await dispatch({ cmd: 'pageMedia', media: [{ url: `${SPA}/v/second.mp3` }], isTop: true, thumb: '', title: '', pageUrl: page },
+      { tab: { id: TAB, url: page }, url: page });
+    await tick();
+    let items = (await dispatch({ cmd: 'getState', tabId: TAB })).state.items;
+    assert.equal(items.find((i) => i.url.endsWith('second.mp3')).track, undefined, 'чужое название не присваивается');
+    await playing(TAB, page, { title: 'Вторая', artist: 'Группа' });
+    items = (await dispatch({ cmd: 'getState', tabId: TAB })).state.items;
+    assert.equal(items.find((i) => i.url.endsWith('second.mp3')).track.title, 'Вторая');
+    assert.equal(items.find((i) => i.url.endsWith('first.mp3')).track.title, 'Первая');
+
+    downloads.length = 0;
+    await dispatch({ cmd: 'download', tabId: TAB, itemId: items.find((i) => i.url.endsWith('second.mp3')).id });
+    assert.match(downloads[0].filename, /Группа - Вторая\.mp3$/);
+  });
+  await later(120000, async () => {
+    // пользователь листает сайт, музыка играет: текущий трек остаётся, прежний убирается
+    await listeners.updated(TAB, { url: `${MUSIC}/artist/3` }, { url: `${MUSIC}/artist/3` });
+    const urls = (await spaState(TAB)).urls;
+    assert.deepEqual(urls, ['second.mp3']);
+  });
+});
+
+test('YouTube Music: трек качается через yt-dlp звуком с тегами, в MP3 по настройке', async () => {
+  const TAB = 45;
+  const url = 'https://music.youtube.com/watch?v=vidM';
+  await dispatch({
+    cmd: 'ytPlayer',
+    data: { ...PLAYER, videoDetails: { ...PLAYER.videoDetails, videoId: 'vidM', title: 'Трек' } },
+  }, { tab: { id: TAB }, url });
+  await listeners.updated(TAB, { status: 'complete' }, { url, title: 'Трек - YouTube Music' });
+  const { state, settings } = await dispatch({ cmd: 'getState', tabId: TAB });
+  assert.equal(state.tab.music, true);
+  assert.equal(settings.musicFormat, 'original');
+
+  await dispatch({ cmd: 'saveSettings', settings: { ...settings, musicFormat: 'mp3' } });
+  try {
+    await dispatch({ cmd: 'ytdlp', tabId: TAB, videoId: 'vidM', audioOnly: true, format: { id: '140', acodec: 'aac' } });
+    let req = nativePorts.at(-1).posted[0];
+    assert.equal(req.audioOnly, true);
+    assert.equal(req.music, true);
+    assert.equal(req.audioFormat, 'mp3');
+
+    await dispatch({ cmd: 'ytdlp', tabId: TAB, videoId: 'vidM', audioOnly: false });
+    req = nativePorts.at(-1).posted[0];
+    assert.equal(req.music, false, 'видео качается как видео');
+    assert.equal(req.audioFormat, '');
+  } finally {
+    await dispatch({ cmd: 'saveSettings', settings: { ...settings, musicFormat: 'original' } });
+  }
 });

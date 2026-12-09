@@ -143,6 +143,7 @@ main { overflow-y: auto; flex: 1; }
 .badge.dash { color: var(--badge-dash); }
 .badge.yt { color: var(--badge-yt); }
 .badge.ytdlp { color: var(--accent); }
+.badge.track { color: var(--accent); }
 .badge.file { color: var(--badge-file); }
 .badge.live { color: var(--live); }
 .badge.drm { color: var(--danger); }

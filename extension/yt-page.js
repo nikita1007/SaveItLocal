@@ -138,6 +138,10 @@
     });
   }
 
+  // YouTube Music переключает треки сам, без событий навигации: новый трек — новая загрузка
+  // в <video>, после неё у плеера уже данные этого трека
+  document.addEventListener('loadstart', () => setTimeout(() => report(), 500), true);
+
   report(true);
   const poll = setInterval(() => {
     report();

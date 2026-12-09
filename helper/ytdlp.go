@@ -54,11 +54,13 @@ type Request struct {
 	OutDir      string     `json:"outDir"`
 	Path        string     `json:"path"`
 	Initial     string     `json:"initial"`
-	Lang        string     `json:"lang"`    // язык ответов: en, ru…
-	Referer     string     `json:"referer"` // страница, с которой открыто видео (многие CDN без неё отказывают)
-	Title       string     `json:"title"`   // имя файла для прямых ссылок на поток (у них нет своего названия)
-	Paths       []string   `json:"paths"`   // discard: файлы, которые yt-dlp писал до паузы
-	Live        bool       `json:"live"`    // запись прямого эфира: до команды stop или конца эфира
+	Lang        string     `json:"lang"`        // язык ответов: en, ru…
+	Referer     string     `json:"referer"`     // страница, с которой открыто видео (многие CDN без неё отказывают)
+	Title       string     `json:"title"`       // имя файла для прямых ссылок на поток (у них нет своего названия)
+	Paths       []string   `json:"paths"`       // discard: файлы, которые yt-dlp писал до паузы
+	Live        bool       `json:"live"`        // запись прямого эфира: до команды stop или конца эфира
+	Music       bool       `json:"music"`       // трек с музыкального сайта: имя «Исполнитель - Трек»
+	AudioFormat string     `json:"audioFormat"` // звук: "" — как есть (без перекодирования), "mp3"
 }
 
 var (
@@ -252,6 +254,7 @@ func downloadArgs(cfg Config, req Request, cookieFile, outDir, pathFile string) 
 	}
 	if req.AudioOnly {
 		args = append(args, "-f", sel)
+		args = append(args, audioArgs(req)...)
 	} else {
 		var sort []string
 		if mh := positiveInt(req.MaxHeight); mh > 0 && sel == "" {
@@ -334,6 +337,10 @@ func errorMessage(lang string, errors, hints []string, code int) string {
 // название страницы с коротким хэшем ссылки (чтобы разные ролики не перезаписывали друг друга).
 func outputTemplate(req Request) string {
 	title := strings.TrimSpace(req.Title)
+	if title == "" && req.Music && req.AudioOnly {
+		// трек: «Исполнитель - Название», без id ролика (у музыки он только мешает)
+		return "%(artist,creator,uploader)s - %(track,title).150B.%(ext)s"
+	}
 	if title == "" {
 		return "%(title).150B [%(id)s].%(ext)s"
 	}
@@ -516,4 +523,19 @@ func removeFiles(paths []string) {
 			os.Remove(f)
 		}
 	}
+}
+
+// audioArgs — загрузка звука: отдельный аудиофайл (-x) с тегами и обложкой. По умолчанию
+// без перекодирования (M4A/Opus как на сайте); "mp3" — перекодирование в MP3 наилучшего качества.
+func audioArgs(req Request) []string {
+	args := []string{"-x"}
+	if req.AudioFormat == "mp3" {
+		args = append(args, "--audio-format", "mp3", "--audio-quality", "0")
+	}
+	args = append(args, "--embed-metadata", "--embed-thumbnail", "--convert-thumbnails", "jpg")
+	if req.Music {
+		// автоканалы YouTube Music называются «Исполнитель - Topic»
+		args = append(args, "--replace-in-metadata", "uploader,artist", ` - Topic$`, "")
+	}
+	return args
 }

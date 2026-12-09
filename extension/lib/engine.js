@@ -558,7 +558,99 @@ async function runYt(spec, ctx) {
 
 const RAW_EXT = { ts: 'ts', mp4: 'mp4', webm: 'webm', aac: 'aac' };
 
-async function remux(loadLibav, video, audio, audioOnly) {
+// ---------------------------------------------------------------- есть ли в дорожке видео
+//
+// Музыку сайты часто отдают обычным HLS: в списке это «поток», а внутри только звук. Такой
+// поток сохраняем аудиофайлом (M4A или MP3), а не MP4 без картинки.
+
+const TS_VIDEO = new Set([0x01, 0x02, 0x10, 0x1b, 0x24, 0x42, 0xea]);
+const TS_AUDIO = { 0x0f: 'aac', 0x11: 'aac', 0x03: 'mp3', 0x04: 'mp3', 0x81: 'ac3', 0x87: 'eac3' };
+
+/** Первые n байт дорожки (она хранится кусками). */
+function headBytes(track, n) {
+  const out = new Uint8Array(Math.min(n, track.size));
+  let off = 0;
+  for (const p of track.parts) {
+    if (off >= out.length) break;
+    const take = p.subarray(0, out.length - off);
+    out.set(take, off);
+    off += take.length;
+  }
+  return out;
+}
+
+/** Потоки MPEG-TS по таблицам PAT/PMT: { video: bool, audio: 'aac'|'mp3'|… } или null. */
+export function tsStreams(buf) {
+  let pmtPid = -1;
+  for (let i = 0; i + 188 <= buf.length; i += 188) {
+    if (buf[i] !== 0x47) return null;
+    const pid = ((buf[i + 1] & 0x1f) << 8) | buf[i + 2];
+    const start = (buf[i + 1] & 0x40) !== 0;
+    if (!start || (pid !== 0 && pid !== pmtPid)) continue;
+    let p = i + 4;
+    if (buf[i + 3] & 0x20) p += 1 + buf[p]; // поле адаптации
+    p += 1 + buf[p]; // pointer_field
+    if (p + 12 > i + 188) continue;
+    const sectionEnd = Math.min(i + 188, p + 3 + (((buf[p + 1] & 0x0f) << 8) | buf[p + 2]) - 4);
+    if (pid === 0 && buf[p] === 0x00) {
+      // PAT: первая программа
+      for (let q = p + 8; q + 4 <= sectionEnd; q += 4) {
+        const prog = (buf[q] << 8) | buf[q + 1];
+        if (prog !== 0) {
+          pmtPid = ((buf[q + 2] & 0x1f) << 8) | buf[q + 3];
+          break;
+        }
+      }
+    } else if (pid === pmtPid && buf[p] === 0x02) {
+      // PMT: типы элементарных потоков
+      let q = p + 12 + (((buf[p + 10] & 0x0f) << 8) | buf[p + 11]);
+      let video = false;
+      let audio = '';
+      while (q + 5 <= sectionEnd) {
+        const type = buf[q];
+        if (TS_VIDEO.has(type)) video = true;
+        else if (TS_AUDIO[type] && !audio) audio = TS_AUDIO[type];
+        q += 5 + (((buf[q + 3] & 0x0f) << 8) | buf[q + 4]);
+      }
+      return { video, audio };
+    }
+  }
+  return null;
+}
+
+/** Есть ли видео в MP4/fMP4: по типам дорожек (hdlr) в начале файла. null — не понять. */
+export function mp4Streams(buf) {
+  let video = false;
+  let audio = false;
+  for (let i = 4; i + 16 <= buf.length; i++) {
+    // 'hdlr' + version/flags(4) + pre_defined(4) + handler_type(4)
+    if (buf[i] !== 0x68 || buf[i + 1] !== 0x64 || buf[i + 2] !== 0x6c || buf[i + 3] !== 0x72) continue;
+    const type = String.fromCharCode(buf[i + 12], buf[i + 13], buf[i + 14], buf[i + 15]);
+    if (type === 'vide') video = true;
+    if (type === 'soun') audio = true;
+  }
+  return video || audio ? { video, audio: audio ? 'aac' : '' } : null;
+}
+
+/** Дорожка «видео», в которой на деле только звук: { audio: кодек } или null. */
+function audioInsideVideo(video) {
+  if (!video?.size || !['ts', 'mp4'].includes(video.container)) return null;
+  const head = headBytes(video, 512 * 1024);
+  const s = video.container === 'ts' ? tsStreams(head) : mp4Streams(head);
+  return s && !s.video && s.audio ? s : null;
+}
+
+/** Аргументы ffmpeg с тегами трека (исполнитель, название, альбом). */
+function tagArgs(tags) {
+  const out = [];
+  for (const k of ['title', 'artist', 'album']) {
+    const v = typeof tags?.[k] === 'string' ? tags[k].replace(/[\r\n]+/g, ' ').trim().slice(0, 300) : '';
+    if (v) out.push('-metadata', `${k}=${v}`);
+  }
+  return out;
+}
+
+async function remux(loadLibav, video, audio, audioOnly, { tags = null, audioCodec = '' } = {}) {
   const av = await loadLibav();
   const inputs = [];
   if (video) inputs.push({ name: `in_v.${RAW_EXT[video.container] || 'bin'}`, t: video });
@@ -570,12 +662,10 @@ async function remux(loadLibav, video, audio, audioOnly) {
   else maps.push('-map', '0:v?', '-map', '0:a?');
 
   // в сборке libav есть муксеры mp4, mp3 и matroska (webm — нет)
+  const m4a = { fmt: 'mp4', ext: 'm4a', extra: ['-movflags', '+faststart'] };
+  const mp3 = { fmt: 'mp3', ext: 'mp3', extra: ['-id3v2_version', '3'] };
   const attempts = audioOnly
-    ? [
-      { fmt: 'mp4', ext: 'm4a', extra: ['-movflags', '+faststart'] },
-      { fmt: 'mp3', ext: 'mp3', extra: [] },
-      { fmt: 'matroska', ext: 'mka', extra: [] },
-    ]
+    ? [...(audioCodec === 'mp3' ? [mp3, m4a] : [m4a, mp3]), { fmt: 'matroska', ext: 'mka', extra: [] }]
     : [{ fmt: 'mp4', ext: 'mp4', extra: ['-movflags', '+faststart'] }, { fmt: 'matroska', ext: 'mkv', extra: [] }];
 
   // всё после loadLibav — внутри try: finally обязан вызвать terminate(), иначе
@@ -596,7 +686,7 @@ async function remux(loadLibav, video, audio, audioOnly) {
       const out = `out.${a.ext}`;
       const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-fflags', '+genpts+discardcorrupt'];
       for (const i of inputs) args.push('-i', i.name);
-      args.push(...maps, '-c', 'copy', '-ignore_unknown', ...a.extra, '-f', a.fmt, '-y', out);
+      args.push(...maps, '-c', 'copy', '-ignore_unknown', ...tagArgs(tags), ...a.extra, '-f', a.fmt, '-y', out);
       let rc;
       try {
         rc = await av.ffmpeg(...args);
@@ -681,7 +771,11 @@ export async function runJob(spec, env) {
   const { video, audio } = tracks;
   if (!video?.size && !audio?.size) throw new JobError(t('noData'), 'empty');
 
-  const audioOnly = !!spec.audioOnly || (!video && !!audio);
+  let audioOnly = !!spec.audioOnly || (!video && !!audio);
+  // поток без картинки (частый случай для музыки): сохраняем аудиофайлом
+  const inner = !audioOnly && !audio ? audioInsideVideo(video) : null;
+  if (inner) audioOnly = true;
+  const audioCodec = inner?.audio || '';
   const totalSize = (video?.size || 0) + (audio?.size || 0);
   const canRemux = spec.remux !== false && env.loadLibav && totalSize < REMUX_LIMIT;
   const needRemux = canRemux && (!!(video && audio) || video?.container === 'ts' || video?.container === 'mp4' || audioOnly);
@@ -689,7 +783,7 @@ export async function runJob(spec, env) {
   if (needRemux) {
     progress.update({ phase: 'mux' }, true);
     try {
-      const r = await remux(env.loadLibav, video, audio, audioOnly);
+      const r = await remux(env.loadLibav, video, audio, audioOnly, { tags: spec.tags, audioCodec });
       if (r) return { files: [{ parts: r.parts, size: r.size, ext: r.ext, suffix: '' }] };
     } catch (e) {
       console.warn('Сборка не удалась, сохраняю дорожки как есть', e);

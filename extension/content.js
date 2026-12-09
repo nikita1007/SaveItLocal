@@ -158,8 +158,50 @@
     return true;
   }
 
+  // ---------------------------------------------------------------- что сейчас играет
+  //
+  // Музыкальные сайты (YouTube Music, Яндекс Музыка, VK, SoundCloud…) заполняют Media Session
+  // для кнопок управления в системе: исполнитель, название, альбом, обложка. Из этого
+  // получается имя файла «Исполнитель - Трек» и теги. MediaSession — объект DOM, поэтому
+  // изолированный мир content script видит те же данные, что и страница.
+  let lastTrack = '';
+
+  function nowPlaying() {
+    let md = null;
+    try {
+      md = navigator.mediaSession?.metadata || null;
+    } catch { /* */ }
+    const str = (v) => (typeof v === 'string' ? v.trim().slice(0, 300) : '');
+    const track = md ? { title: str(md.title), artist: str(md.artist), album: str(md.album), artwork: '' } : null;
+    if (track) {
+      // самая крупная обложка
+      let best = 0;
+      for (const a of Array.from(md.artwork || [])) {
+        const src = abs(a?.src || '');
+        if (!/^https?:/i.test(src)) continue;
+        const size = Math.max(0, ...String(a.sizes || '').split(/\s+/).map((s) => parseInt(s, 10) || 0));
+        if (!track.artwork || size > best) {
+          track.artwork = src;
+          best = size;
+        }
+      }
+    }
+    const sig = track?.title ? JSON.stringify(track) : '';
+    if (sig === lastTrack) return;
+    lastTrack = sig;
+    if (!sig) return;
+    try {
+      chrome.runtime.sendMessage({ cmd: 'nowPlaying', track, pageUrl: location.href }).catch(() => {});
+    } catch {
+      stop();
+    }
+  }
+
   // pushState из изолированного мира не перехватить: адрес сверяем раз в секунду и по событиям
-  const urlTimer = setInterval(checkUrl, 1000);
+  const urlTimer = setInterval(() => {
+    checkUrl();
+    nowPlaying();
+  }, 1000);
   window.addEventListener('popstate', checkUrl);
   window.addEventListener('hashchange', checkUrl);
 
@@ -184,6 +226,9 @@
   const observer = new MutationObserver(() => schedule());
   observer.observe(document.documentElement, OBSERVE);
   document.addEventListener('loadstart', () => schedule(), true);
-  document.addEventListener('play', () => schedule(), true);
+  document.addEventListener('play', () => {
+    schedule();
+    setTimeout(nowPlaying, 300);
+  }, true);
   scan();
 })();

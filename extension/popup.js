@@ -418,13 +418,22 @@ function groupCard(g, index, total, pageTitle) {
   const open = openMenus.has(g.key);
   const menu = h('div', { class: 'vmenu', hidden: !open || null });
   if (yt) {
-    if (yt.videos.length) {
+    const videoRows = () => {
+      if (!yt.videos.length) return;
       menu.append(h('div', { class: 'opt-title' }, t('sectionVideo')));
-      yt.videos.forEach((o) => menu.append(ytOptionRow(ytVideoId, o, false, o === yt.auto)));
-    }
-    if (yt.audios.length) {
+      yt.videos.forEach((o) => menu.append(ytOptionRow(ytVideoId, o, false, !musicPage && o === yt.auto)));
+    };
+    const audioRows = () => {
+      if (!yt.audios.length) return;
       menu.append(h('div', { class: 'opt-title' }, t('sectionAudio')));
-      yt.audios.forEach((o) => menu.append(ytOptionRow(ytVideoId, o, true, false)));
+      yt.audios.forEach((o, i) => menu.append(ytOptionRow(ytVideoId, o, true, musicPage && i === 0)));
+    };
+    if (musicPage) {
+      audioRows();
+      videoRows();
+    } else {
+      videoRows();
+      audioRows();
     }
     if (ytFormats[ytVideoId]?.status === 'error') {
       menu.append(h('button', {
@@ -477,7 +486,17 @@ function groupCard(g, index, total, pageTitle) {
     },
   }, h('span', { html: '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="m7 10 5 5 5-5H7Z"/></svg>', style: 'display:inline-flex' }));
 
-  const main = yt
+  // музыкальный сайт (YouTube Music): главная кнопка качает трек — лучший звук с тегами
+  const ytTrack = yt && musicPage ? yt.audios[0] || null : null;
+  const track = groupTrack(g);
+  const isTrack = !!track || (!g.videos.length && g.audios.length > 0);
+  const main = ytTrack
+    ? h('button', {
+      class: 'btn main',
+      title: t('mainTrackTitle', ytTrack.label),
+      onclick: (e) => startYtdlp(ytVideoId, true, e.currentTarget, ytTrack.format, ytTrack.label),
+    }, icon('download'), t('downloadTrack'), h('span', { class: 'main-q' }, ytTrack.codec || ''))
+    : yt
     ? h('button', {
       class: 'btn main',
       title: t('mainYtdlpTitle', yt.auto ? [yt.auto.label, yt.auto.codec].filter(Boolean).join(' · ') : t('labelBest')),
@@ -489,18 +508,21 @@ function groupCard(g, index, total, pageTitle) {
       title: auto ? t('autoPickTitle', [auto.label, codecName(auto.codecs), auto.kind.toUpperCase()].filter(Boolean).join(' · ')) : t('unavailable'),
       onclick: (e) => auto && startItem(auto, e.currentTarget),
     }, icon(auto?.live ? 'record' : 'download'),
-    auto?.live ? t('record') : t('download'),
-    auto?.label && !auto.live && h('span', { class: 'main-q' }, auto.label));
+    auto?.live ? t('record') : isTrack ? t('downloadTrack') : t('download'),
+    auto?.label && !auto.live && !isTrack && h('span', { class: 'main-q' }, auto.label));
+
+  const title = (track && trackName(track)) || (g.yt ? (g.items[0]?.ytTitle || name) : name);
 
   const card = h('div', { class: `vgroup${open ? ' open' : ''}${g.drm && !ytVideoId ? ' disabled' : ''}` },
     h('div', { class: 'vhead' },
       h('div', { class: 'vinfo' },
-        h('div', { class: 'vtitle', title: g.yt ? (g.items[0]?.ytTitle || name) : name }, g.yt ? (g.items[0]?.ytTitle || name) : name),
+        h('div', { class: 'vtitle', title }, title),
         h('div', { class: 'vfacts' },
           ...g.kinds.map((k) => kindBadge(k, g.items.find((i) => i.kind === k)?.ext)),
           g.live && h('span', { class: 'badge live' }, '● live'),
           g.drm && h('span', { class: 'badge drm' }, 'DRM'),
-          h('span', {}, facts.join(' · '))),
+          isTrack && h('span', { class: 'badge track' }, t('badgeTrack')),
+          h('span', {}, [track?.album, ...facts].filter(Boolean).join(' · '))),
         note && h('div', { class: 'vnote' }, note)),
       h('div', { class: 'split' }, main, caret)),
     menu);
@@ -510,6 +532,19 @@ function groupCard(g, index, total, pageTitle) {
 // ------------------------------------------------------------------ yt-dlp на других сайтах
 
 let pageYtdlp = null; // варианты yt-dlp для страницы (Rutube и т.п.), если сайт ему знаком
+let musicPage = false; // музыкальный сайт: главная кнопка качает трек (звук)
+
+/** «Исполнитель - Название» (как имя файла в фоне). */
+function trackName(track) {
+  if (!track?.title) return '';
+  return track.artist && !track.title.includes(track.artist) ? `${track.artist} - ${track.title}` : track.title;
+}
+
+/** Трек группы: у всех её вариантов один и тот же трек из Media Session. */
+function groupTrack(g) {
+  const first = g.items[0]?.track;
+  return first?.title && g.items.every((i) => i.track?.at === first.at) ? first : null;
+}
 
 /** Карточка «yt-dlp» для страницы: MP4 любого размера, собранный помощником на компьютере. */
 function pageYtdlpCard(pf, pageTitle) {
@@ -545,11 +580,18 @@ function pageYtdlpCard(pf, pageTitle) {
       else openMenus.delete(key);
     },
   }, h('span', { html: '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="m7 10 5 5 5-5H7Z"/></svg>', style: 'display:inline-flex' }));
-  const main = h('button', {
-    class: 'btn main',
-    title: t('mainYtdlpTitle', auto ? [auto.label, auto.codec].filter(Boolean).join(' · ') : t('labelBest')),
-    onclick: (e) => start(auto, false)(e.currentTarget),
-  }, icon('download'), t('download'), h('span', { class: 'main-q' }, auto?.label || 'yt-dlp'));
+  const bestAudio = opts.audios[0] || null;
+  const main = musicPage && (bestAudio || !opts.videos.length)
+    ? h('button', {
+      class: 'btn main',
+      title: t('mainTrackTitle', bestAudio?.label || t('labelBest')),
+      onclick: (e) => start(bestAudio, true)(e.currentTarget),
+    }, icon('download'), t('downloadTrack'), h('span', { class: 'main-q' }, bestAudio?.codec || 'yt-dlp'))
+    : h('button', {
+      class: 'btn main',
+      title: t('mainYtdlpTitle', auto ? [auto.label, auto.codec].filter(Boolean).join(' · ') : t('labelBest')),
+      onclick: (e) => start(auto, false)(e.currentTarget),
+    }, icon('download'), t('download'), h('span', { class: 'main-q' }, auto?.label || 'yt-dlp'));
   const title = pf.title || pageTitle || t('videoTitle');
   card.append(
     h('div', { class: 'vhead' },
@@ -572,8 +614,9 @@ function renderMedia(st) {
     if (opts.videos.length || opts.audios.length) pageYtdlp = opts;
   }
   $('#count-media').textContent = (groups.length + (pageYtdlp ? 1 : 0)) || '';
-  const sig = JSON.stringify([items.map((i) => [i.id, i.label, i.size, i.duration, i.estSize]), st.tab?.title, st.tab?.thumb,
-    settings.autoMaxHeight, settings.preferCodec, ytdlp,
+  musicPage = !!st.tab?.music;
+  const sig = JSON.stringify([items.map((i) => [i.id, i.label, i.size, i.duration, i.estSize, i.track?.at]), st.tab?.title, st.tab?.thumb,
+    st.tab?.track?.at, musicPage, settings.autoMaxHeight, settings.preferCodec, ytdlp,
     Object.entries(ytFormats).map(([id, f]) => [id, f.status, f.list.length, f.error]),
     pf && [pf.status, pf.list?.length, pf.title, pf.duration]]);
   if (sig === lastItemsSig) return;
@@ -582,8 +625,12 @@ function renderMedia(st) {
   const info = $('#page-info');
   info.replaceChildren();
   if (st.tab?.title && items.length) {
-    if (st.tab.thumb && /^https?:/.test(st.tab.thumb)) info.append(h('img', { src: st.tab.thumb, alt: '' }));
-    info.append(h('span', { class: 't', title: st.tab.title }, st.tab.title));
+    // на музыкальном сайте показываем, что играет: обложку и «Исполнитель - Трек»
+    const tr = st.tab.track;
+    const thumb = (tr?.artwork && /^https?:/.test(tr.artwork) && tr.artwork) || st.tab.thumb;
+    const text = trackName(tr) || st.tab.title;
+    if (thumb && /^https?:/.test(thumb)) info.append(h('img', { src: thumb, alt: '' }));
+    info.append(h('span', { class: 't', title: text }, text));
   }
 
   const list = $('#media-list');

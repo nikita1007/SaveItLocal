@@ -50,6 +50,7 @@
 | HLS live streams | recorded until stopped |
 | YouTube | progressive formats in the browser; every quality and live recording via the yt-dlp helper |
 | Other sites supported by yt-dlp | via the helper, MP4 of any size |
+| Music (YouTube Music, SoundCloud, VK and others) | a track named "Artist - Title" with tags; YouTube Music via the helper, with cover art, optionally as MP3 |
 
 ## Installation
 
@@ -87,7 +88,8 @@ helper, use Windows "Settings → Apps → SaveItLocal → Uninstall" or `SaveIt
 ## Limitations
 
 - **DRM** (Widevine, PlayReady, FairPlay, SAMPLE-AES) is not circumvented: such videos are
-  marked and cannot be downloaded.
+  marked and cannot be downloaded. The same applies to music services that encrypt tracks
+  with their own protection: the extension does not decrypt them.
 - **YouTube** serves most qualities to the browser over SABR, which cannot be intercepted;
   without the helper only progressive formats (usually 360p) can be downloaded.
 - Muxing in the browser happens in memory: streams over 2 GB are saved without muxing (`.ts`

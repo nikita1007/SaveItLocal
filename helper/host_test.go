@@ -747,3 +747,31 @@ func TestHostLiveFeatureAndStopIgnored(t *testing.T) {
 	}
 	c.close()
 }
+
+// Звук: отдельный аудиофайл с тегами и обложкой; MP3 — только по выбору; трек с музыкального
+// сайта называется «Исполнитель - Трек» без id.
+func TestAudioArgs(t *testing.T) {
+	join := func(r Request) string {
+		return strings.Join(downloadArgs(Config{}, r, "c.txt", "/out", "p.txt"), " ")
+	}
+	a := join(Request{URL: "https://music.youtube.com/watch?v=abc123", AudioOnly: true})
+	for _, want := range []string{"-x --embed-metadata --embed-thumbnail --convert-thumbnails jpg", "-o %(title).150B [%(id)s].%(ext)s"} {
+		if !strings.Contains(a, want) {
+			t.Errorf("нет %q в %s", want, a)
+		}
+	}
+	if strings.Contains(a, "--audio-format") || strings.Contains(a, "Topic") {
+		t.Errorf("без выбора MP3 звук не перекодируется: %s", a)
+	}
+	m := join(Request{URL: "https://music.youtube.com/watch?v=abc123", AudioOnly: true, Music: true, AudioFormat: "mp3"})
+	for _, want := range []string{"--audio-format mp3 --audio-quality 0", "-o %(artist,creator,uploader)s - %(track,title).150B.%(ext)s",
+		"--replace-in-metadata uploader,artist  - Topic$ "} {
+		if !strings.Contains(m, want) {
+			t.Errorf("нет %q в %s", want, m)
+		}
+	}
+	v := join(Request{URL: "https://www.youtube.com/watch?v=abc123", Music: true})
+	if strings.Contains(v, "-x") || strings.Contains(v, "embed-thumbnail") || strings.Contains(v, "%(artist") {
+		t.Errorf("видео качается как раньше: %s", v)
+	}
+}

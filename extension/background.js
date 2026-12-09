@@ -22,6 +22,7 @@ export const DEFAULT_SETTINGS = {
   preferCodec: 'compat', // compat: H.264 первым; size: AV1/VP9 первым
   ytdlpDir: '', // папка Windows для загрузок через yt-dlp ('' — «Загрузки» + подпапка)
   lang: 'auto', // язык интерфейса: 'auto' — как в браузере, иначе код (en, ru…)
+  musicFormat: 'original', // звук через yt-dlp: original — как на сайте (M4A/Opus), mp3 — в MP3
 };
 
 const TAB_NONE = chrome.tabs.TAB_ID_NONE; // -1
@@ -280,6 +281,7 @@ async function handleCandidate(tabId, c) {
   } finally {
     inflight.delete(flightKey);
   }
+  if (t.track) tagTracks(t, (it) => it.found === c.seen && !it.track && c.seen - t.track.at <= TRACK_AFTER);
   // манифест разбирался, пока сайт сменил страницу без перезагрузки: это видео старой страницы
   if (t.navAt && c.seen < t.navAt - NAV_GRACE && dropStale(t, t.navAt)) {
     updateBadge(tabId);
@@ -710,6 +712,43 @@ function syncYoutubeItems(tabId, t, videoId) {
 
 // ------------------------------------------------------------------ жизненный цикл вкладок
 
+// ------------------------------------------------------------------ что играет (музыка)
+//
+// Музыкальные сайты сообщают трек через Media Session (content.js присылает nowPlaying).
+// Трек привязывается к потоку по времени: плеер запрашивает файл трека чуть раньше или чуть
+// позже, чем обновляет Media Session. Заранее подгруженный следующий трек получает своё
+// название, когда начнёт играть.
+const TRACK_BEFORE = 30000; // поток найден до смены трека не раньше этого и ещё без названия
+const TRACK_RACE = 5000; // поток найден за эти мс до смены трека: он скорее нового трека
+const TRACK_AFTER = 15000; // поток найден после смены трека не позже этого
+
+function tagTracks(t, pick) {
+  for (const it of Object.values(t.items)) {
+    if (it.source !== 'yt' && pick(it)) it.track = t.track;
+  }
+}
+
+/** Название файла по треку: «Исполнитель - Название». */
+function trackName(track) {
+  if (!track?.title) return '';
+  return track.artist && !track.title.includes(track.artist) ? `${track.artist} - ${track.title}` : track.title;
+}
+
+function setNowPlaying(tabId, track) {
+  const t = tabState(tabId);
+  const str = (v) => (typeof v === 'string' ? v.trim().slice(0, 300) : '');
+  const next = {
+    title: str(track?.title), artist: str(track?.artist), album: str(track?.album),
+    artwork: /^https?:\/\//i.test(track?.artwork || '') ? String(track.artwork).slice(0, 2000) : '',
+  };
+  if (!next.title) return;
+  if (t.track && t.track.title === next.title && t.track.artist === next.artist && t.track.album === next.album) return;
+  const at = Date.now();
+  t.track = { ...next, at };
+  tagTracks(t, (it) => (it.found || 0) >= at - TRACK_RACE || (!it.track && (it.found || 0) >= at - TRACK_BEFORE));
+  persist();
+}
+
 /**
  * Адрес страницы без якоря. Якорь — часть адреса только у SPA с маршрутизацией по хэшу
  * («#/video/1», «#!/video/1»): обычный якорь («#comments») страницу не меняет.
@@ -723,11 +762,15 @@ function pageKey(u) {
 // чем сменит адрес: найденное за эти миллисекунды до перехода относится уже к новой странице.
 const NAV_GRACE = 2500;
 
-/** Убирает видео, найденные до перехода (кроме YouTube: там свой учёт роликов). */
+/**
+ * Убирает видео, найденные до перехода. Остаются YouTube (там свой учёт роликов) и трек,
+ * который сейчас играет: музыка на SPA-сайтах не прерывается, пока пользователь листает страницы.
+ */
 function dropStale(t, navAt) {
   let removed = 0;
   for (const [id, it] of Object.entries(t.items)) {
     if (it.source === 'yt' || (it.found || 0) >= navAt - NAV_GRACE) continue;
+    if (it.track && it.track.at === t.track?.at) continue; // сравнение по времени: после перезапуска фона это разные объекты
     delete t.items[id];
     removed++;
   }
@@ -835,6 +878,8 @@ function toOffscreen(msg) {
 // ------------------------------------------------------------------ загрузки
 
 function buildBaseName(item, tab) {
+  const track = trackName(item.track);
+  if (track) return sanitizeFilename(track); // трек: качество в имени не нужно
   let title = (item.ytTitle || tab?.title || '').trim().replace(/\s+-\s+YouTube$/i, '');
   if (!title || /^https?:\/\//.test(title)) {
     try {
@@ -914,6 +959,8 @@ async function startDownload(tabId, itemId) {
         audioMime: item.audioMime || '',
         estBytes: item.estSize || 0,
         live: !!item.live,
+        // теги трека (Media Session) для собранного файла
+        tags: item.track ? { title: item.track.title, artist: item.track.artist, album: item.track.album } : null,
       },
     };
   }
@@ -1379,6 +1426,16 @@ function fetchYtFormats(tabId, videoId, force = false) {
 
 const ytWatchUrl = (videoId) => `https://www.youtube.com/watch?v=${videoId}`;
 
+/** Музыкальный сайт: главная кнопка качает трек, имя файла — «Исполнитель - Трек». */
+function isMusicPage(url) {
+  try {
+    return MUSIC_HOSTS.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+const MUSIC_HOSTS = /(^|\.)(music\.youtube\.com|music\.yandex\.[a-z]+|soundcloud\.com|music\.apple\.com|deezer\.com|bandcamp\.com|zvuk\.com)$/i;
+
 /**
  * Другие сайты (Rutube и т.п.): спрашиваем yt-dlp, какие форматы он может скачать для адреса
  * страницы. Если сайт ему знаком, попап покажет карточку yt-dlp: MP4 любого размера,
@@ -1448,6 +1505,7 @@ async function startYtdlp(tabId, videoId, audioOnly, format = null) {
   const st = t?.yt?.[videoId];
   return startYtdlpJob(tabId, {
     url: ytWatchUrl(videoId), title: st?.meta?.title || t?.title || videoId, audioOnly, format,
+    music: isMusicPage(t?.url),
   });
 }
 
@@ -1455,7 +1513,7 @@ async function startYtdlp(tabId, videoId, audioOnly, format = null) {
  * Загрузка через yt-dlp по любому адресу: страница ролика (yt-dlp сам найдёт видео) или
  * прямая ссылка на поток HLS/DASH (тогда fileTitle — название страницы для имени файла).
  */
-async function startYtdlpJob(tabId, { url, referer = '', title = '', fileTitle = '', audioOnly = false, format = null, live = false }) {
+async function startYtdlpJob(tabId, { url, referer = '', title = '', fileTitle = '', audioOnly = false, format = null, live = false, music = false }) {
   await ready;
   if (!/^https?:\/\//i.test(url || '')) throw new Error(tr('badVideoId'));
   const t = state.tabs[tabId];
@@ -1491,6 +1549,9 @@ async function startYtdlpJob(tabId, { url, referer = '', title = '', fileTitle =
         outDir: settings.ytdlpDir || '',
         concurrency: settings.concurrency,
         live: !!live,
+        // трек: имя «Исполнитель - Трек» (помощник берёт его из метаданных yt-dlp)
+        music: !!music && !!audioOnly,
+        audioFormat: audioOnly && settings.musicFormat === 'mp3' ? 'mp3' : '',
       },
     },
   };
@@ -1558,6 +1619,13 @@ async function handleMessage(msg, sender) {
       // данные плеера принимаем только из верхнего фрейма YouTube
       if (sender.frameId || !isYoutubeUrl(sender.url)) return {};
       addYoutubePlayerData(tabId, msg.data);
+      return {};
+    }
+    case 'nowPlaying': {
+      const tabId = sender.tab?.id;
+      if (tabId == null || tabId < 0) return {};
+      if (msg.pageUrl && sender.tab?.url && pageKey(msg.pageUrl) !== pageKey(sender.tab.url) && !sender.frameId) return {};
+      setNowPlaying(tabId, msg.track);
       return {};
     }
     case 'pageMedia': {
@@ -1673,14 +1741,20 @@ async function handleMessage(msg, sender) {
       const t = state.tabs[msg.tabId];
       const page = t?.url || '';
       if (msg.source === 'page') {
-        return { job: await startYtdlpJob(msg.tabId, { url: page, referer: page, title: t?.pageFmt?.title || t?.title, audioOnly: msg.audioOnly, format: msg.format }) };
+        return {
+          job: await startYtdlpJob(msg.tabId, {
+            url: page, referer: page, title: t?.pageFmt?.title || t?.title, audioOnly: msg.audioOnly, format: msg.format,
+            music: isMusicPage(page),
+          }),
+        };
       }
       const item = t?.items?.[msg.itemId];
       if (!item || !['hls', 'dash'].includes(item.kind)) throw new Error(tr('mediaGone'));
-      const title = item.ytTitle || t.title || '';
+      const title = trackName(item.track) || item.ytTitle || t.title || '';
       return {
         job: await startYtdlpJob(msg.tabId, {
           url: item.masterUrl || item.url, referer: page, title, fileTitle: title, audioOnly: msg.audioOnly, format: msg.format,
+          music: !!item.track,
         }),
       };
     }
@@ -1747,7 +1821,7 @@ async function popupState(tabId) {
       .catch(() => {});
   }
   return {
-    tab: t ? { url: t.url, title: t.title, thumb: t.thumb } : null,
+    tab: t ? { url: t.url, title: t.title, thumb: t.thumb, track: t.track || null, music: isMusicPage(t.url) } : null,
     items,
     jobs: Object.values(state.jobs)
       .sort((a, b) => b.created - a.created)

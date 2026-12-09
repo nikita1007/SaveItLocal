@@ -357,3 +357,41 @@ test('отмена задачи на паузе', async () => {
   ac.abort();
   await assert.rejects(run, { name: 'AbortError' });
 });
+
+// ---------------------------------------------------------------- музыка: поток только со звуком
+
+for (const [codec, ext] of [['aac', 'm4a'], ['libmp3lame', 'mp3']]) {
+  test(`hls: поток без видео (${codec}) сохраняется как .${ext} с тегами трека`, { skip: !hasFfmpeg && 'нужны ffmpeg/ffprobe' }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sil-music-'));
+    try {
+      execFileSync('ffmpeg', [
+        '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '6',
+        '-c:a', codec, '-b:a', '128k', '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod',
+        '-hls_segment_filename', path.join(dir, 'seg%d.ts'), path.join(dir, 'index.m3u8'),
+      ]);
+      for (const f of fs.readdirSync(dir)) files.set(`/music-${ext}/${f}`, fs.readFileSync(path.join(dir, f)));
+      const restoreClock = speedUpClock();
+      let result;
+      try {
+        result = await runJob({
+          kind: 'hls', url: `${base}/music-${ext}/index.m3u8`, concurrency: 2, remux: true,
+          tags: { title: 'Песня', artist: 'Исполнитель', album: 'Альбом' },
+        }, { loadLibav });
+      } finally {
+        restoreClock();
+      }
+      assert.equal(result.files[0].ext, ext);
+      const out = path.join(dir, `out.${ext}`);
+      fs.writeFileSync(out, bytes(result.files[0]));
+      const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', out]));
+      assert.deepEqual(probe.streams.map((s) => s.codec_type), ['audio']);
+      const tags = Object.fromEntries(Object.entries(probe.format.tags || {}).map(([k, v]) => [k.toLowerCase(), v]));
+      assert.equal(tags.title, 'Песня');
+      assert.equal(tags.artist, 'Исполнитель');
+      assert.equal(tags.album, 'Альбом');
+      assert.ok(Math.abs(Number(probe.format.duration) - 6) < 0.5, `длительность ${probe.format.duration}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

@@ -24,8 +24,9 @@ import (
 const hostVersion = "2.1.0" // 2.1: пауза (pause) и удаление недокачанного после паузы (discard)
 
 // hostFeatures — что умеет помощник сверх базового протокола (расширение смотрит сюда, а не на
-// номер версии): live — запись эфира через yt-dlp и команда stop.
-var hostFeatures = []string{"pause", "live"}
+// номер версии): live — запись эфира через yt-dlp и команда stop; music — звук с тегами,
+// обложкой и именем «Исполнитель - Трек», по желанию в MP3.
+var hostFeatures = []string{"pause", "live", "music"}
 
 const maxMessage = 64 << 20
 
