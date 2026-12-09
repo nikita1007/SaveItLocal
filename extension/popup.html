@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>SaveItLocal</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <!-- Тексты подставляет popup.js из lib/locales/*.js по атрибутам data-i18n:
+       data-i18n — текст, data-i18n-title / data-i18n-aria — подсказка и aria-label,
+       data-i18n-arg — подстановка $1. -->
+  <header>
+    <div class="brand">
+      <img src="icons/icon32.png" alt="" width="20" height="20">
+      <span>SaveItLocal</span>
+    </div>
+    <nav role="tablist">
+      <button role="tab" data-tab="media" class="active"><span data-i18n="tabPage"></span> <span class="count" id="count-media"></span></button>
+      <button role="tab" data-tab="jobs"><span data-i18n="tabJobs"></span> <span class="count" id="count-jobs"></span></button>
+      <button role="tab" data-tab="settings" class="icon-btn" data-i18n-title="settings" data-i18n-aria="settings">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1l.4 2.6h4l.4-2.6c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5L19.4 13ZM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z" transform="translate(-1 0)"/></svg>
+      </button>
+    </nav>
+  </header>
+
+  <main>
+    <section id="tab-media" class="tab active">
+      <div id="page-info" class="page-info"></div>
+      <div id="media-list" class="list"></div>
+      <div id="media-empty" class="empty" hidden>
+        <svg viewBox="0 0 24 24" width="36" height="36" aria-hidden="true"><path fill="currentColor" d="M4 6h11a2 2 0 0 1 2 2v1.5l3.4-2.3A1 1 0 0 1 22 8v8a1 1 0 0 1-1.6.8L17 14.5V16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z" opacity=".35"/></svg>
+        <p><b data-i18n="emptyTitle"></b></p>
+        <p data-i18n="emptyHint"></p>
+        <p data-i18n="emptyHintYoutube"></p>
+      </div>
+    </section>
+
+    <section id="tab-jobs" class="tab">
+      <div class="toolbar">
+        <button id="clear-finished" class="link-btn" data-i18n="clearFinished"></button>
+      </div>
+      <div id="jobs-list" class="list"></div>
+      <div id="jobs-empty" class="empty" hidden><p data-i18n="jobsEmpty"></p></div>
+    </section>
+
+    <section id="tab-settings" class="tab">
+      <form id="settings" class="settings">
+        <label class="row">
+          <span><span data-i18n="setLang"></span><small data-i18n="setLangHint"></small></span>
+          <select name="lang" id="lang-select"></select>
+        </label>
+        <label class="row">
+          <span><span data-i18n="setAutoQuality"></span><small data-i18n="setAutoQualityHint"></small></span>
+          <select name="autoMaxHeight">
+            <option value="0" data-i18n="qualityMax"></option>
+            <option value="2160" data-i18n="upTo" data-i18n-arg="2160p (4K)"></option>
+            <option value="1440" data-i18n="upTo" data-i18n-arg="1440p"></option>
+            <option value="1080" data-i18n="upTo" data-i18n-arg="1080p"></option>
+            <option value="720" data-i18n="upTo" data-i18n-arg="720p"></option>
+            <option value="480" data-i18n="upTo" data-i18n-arg="480p"></option>
+          </select>
+        </label>
+        <label class="row">
+          <span><span data-i18n="setCodec"></span><small data-i18n="setCodecHint"></small></span>
+          <select name="preferCodec">
+            <option value="compat" data-i18n="codecCompat"></option>
+            <option value="size" data-i18n="codecSize"></option>
+          </select>
+        </label>
+        <label class="row">
+          <span><span data-i18n="setMaxJobs"></span><small data-i18n="setMaxJobsHint"></small></span>
+          <input type="number" name="maxJobs" min="1" max="50" step="1">
+        </label>
+        <label class="row">
+          <span><span data-i18n="setConcurrency"></span><small data-i18n="setConcurrencyHint"></small></span>
+          <input type="number" name="concurrency" min="1" max="16" step="1">
+        </label>
+        <label class="row">
+          <span><span data-i18n="setMinSize"></span><small data-i18n="setMinSizeHint"></small></span>
+          <input type="number" name="minSizeKB" min="0" step="50">
+        </label>
+        <label class="row">
+          <span><span data-i18n="setSubfolder"></span><small data-i18n="setSubfolderHint"></small></span>
+          <input type="text" name="subfolder" maxlength="60">
+        </label>
+        <div class="row folder">
+          <span><span data-i18n="setYtdlpDir"></span><small id="ytdlp-dir"></small><small data-i18n="setYtdlpDirHint"></small></span>
+          <span class="folder-btns">
+            <button type="button" id="pick-dir" class="btn small" data-i18n="pickFolder"></button>
+            <button type="button" id="reset-dir" class="btn small ghost" data-i18n="resetFolder" data-i18n-title="resetFolderTitle"></button>
+          </span>
+        </div>
+        <label class="row check">
+          <input type="checkbox" name="remux">
+          <span><span data-i18n="setRemux"></span><small data-i18n="setRemuxHint"></small></span>
+        </label>
+        <label class="row check">
+          <input type="checkbox" name="saveAs">
+          <span data-i18n="setSaveAs"></span>
+        </label>
+        <label class="row check">
+          <input type="checkbox" name="addQuality">
+          <span data-i18n="setAddQuality"></span>
+        </label>
+        <label class="row check">
+          <input type="checkbox" name="notify">
+          <span data-i18n="setNotify"></span>
+        </label>
+        <p class="hint" id="hotkey-hint"></p>
+      </form>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

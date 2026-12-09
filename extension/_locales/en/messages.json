@@ -1,0 +1,6 @@
+{
+  "extName": { "message": "SaveItLocal" },
+  "extDescription": {
+    "message": "Downloads video and audio from the page (MP4, WebM, HLS, DASH, YouTube) as a single file. No accounts, limits or payments."
+  }
+}

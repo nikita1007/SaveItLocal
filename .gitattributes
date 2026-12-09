@@ -1,0 +1,15 @@
+# Текстовые файлы хранятся с LF
+* text=auto eol=lf
+
+# Скрипты Windows: cmd.exe нужны окончания строк CRLF
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Бинарные файлы
+*.png binary
+*.wasm binary
+*.exe binary
+*.zip binary
+
+# Сборка libav.js (минифицированный сторонний код) в статистике языков GitHub не учитывается
+extension/lib/libav/** linguist-vendored

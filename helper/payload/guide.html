@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="{{LANG}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SaveItLocal</title>
+<style>
+  :root { color-scheme: light dark; --accent: #4f46e5; --muted: #64748b; --card: #f8fafc; --border: #e2e8f0; }
+  @media (prefers-color-scheme: dark) { :root { --accent: #818cf8; --muted: #94a3b8; --card: #1e1f2e; --border: #2e3047; } }
+  body { font: 16px/1.55 system-ui, "Segoe UI", sans-serif; max-width: 760px; margin: 40px auto; padding: 0 20px; }
+  h1 { font-size: 26px; margin-bottom: 4px; }
+  .lead { color: var(--muted); margin-top: 0; }
+  ol { padding-left: 0; list-style: none; counter-reset: step; }
+  ol > li { counter-increment: step; position: relative; padding: 14px 16px 14px 60px; margin: 12px 0;
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px; }
+  ol > li::before { content: counter(step); position: absolute; left: 16px; top: 14px; width: 30px; height: 30px;
+    border-radius: 50%; background: var(--accent); color: #fff; font-weight: 700; display: grid; place-items: center; }
+  code, .path { font-family: Consolas, "Cascadia Mono", monospace; }
+  code { background: rgba(127,127,127,.15); padding: 1px 6px; border-radius: 5px; }
+  .pathbox { display: flex; gap: 8px; margin-top: 8px; }
+  .path { flex: 1; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: transparent;
+    color: inherit; font-size: 14px; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font: inherit;
+    cursor: pointer; }
+  .browsers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; font-size: 14px; }
+  .browsers span { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; text-align: center; }
+  .note { color: var(--muted); font-size: 14px; }
+  .langs { float: right; font-size: 14px; }
+  .langs a { color: var(--accent); margin-left: 10px; cursor: pointer; }
+  [data-lang] { display: none; }
+  [data-lang].shown { display: block; }
+</style>
+</head>
+<body>
+<div class="langs"><a data-switch="ru">Русский</a><a data-switch="en">English</a></div>
+
+<div data-lang="ru">
+  <h1>SaveItLocal установлен</h1>
+  <p class="lead">Осталось один раз добавить расширение в браузер, это займёт минуту.</p>
+  <ol>
+    <li>
+      <b>Откройте страницу расширений.</b> Скопируйте адрес для своего браузера и вставьте его в адресную строку:
+      <div class="browsers">
+        <span><code>chrome://extensions</code></span>
+        <span><code>brave://extensions</code></span>
+        <span><code>edge://extensions</code></span>
+      </div>
+    </li>
+    <li>
+      <b>Включите «Режим разработчика»</b> (Developer mode). Переключатель находится справа вверху страницы
+      (в Edge слева внизу).
+    </li>
+    <li>
+      <b>Нажмите «Загрузить распакованное»</b> (Load unpacked) и выберите эту папку. Путь уже скопирован в буфер
+      обмена: вставьте его в адресную строку окна выбора папки (Ctrl+V) и нажмите «Выбор папки».
+      <div class="pathbox">
+        <input class="path" value="{{EXT_PATH}}" readonly>
+        <button type="button" data-copy data-done="Скопировано">Скопировать</button>
+      </div>
+    </li>
+    <li>
+      <b>Закрепите значок</b> SaveItLocal на панели браузера (значок пазла, затем булавка).
+      Горячая клавиша окна расширения: <code>Alt+Shift+V</code>.
+    </li>
+  </ol>
+  <h2>Как скачивать</h2>
+  <p>Откройте ролик на YouTube и нажмите значок SaveItLocal. Кнопка «Скачать» берёт лучшее качество, а стрелка
+  справа открывает список всех разрешений и дорожек звука. Файлы сохраняются в «Загрузки\SaveItLocal», другую
+  папку можно выбрать в настройках расширения (шестерёнка).</p>
+  <p class="note">Браузер может предлагать отключить расширения в режиме разработчика: просто закройте это
+  сообщение. Обновления yt-dlp помощник скачивает сам. Удалить SaveItLocal можно в разделе «Параметры, Приложения»,
+  а само расширение удаляется на странице расширений.</p>
+</div>
+
+<div data-lang="en">
+  <h1>SaveItLocal is installed</h1>
+  <p class="lead">One last step: add the extension to your browser. It takes a minute.</p>
+  <ol>
+    <li>
+      <b>Open the extensions page.</b> Copy the address for your browser and paste it into the address bar:
+      <div class="browsers">
+        <span><code>chrome://extensions</code></span>
+        <span><code>brave://extensions</code></span>
+        <span><code>edge://extensions</code></span>
+      </div>
+    </li>
+    <li>
+      <b>Turn on Developer mode.</b> The switch is in the top right corner of the page (bottom left in Edge).
+    </li>
+    <li>
+      <b>Click Load unpacked</b> and choose this folder. The path is already in the clipboard: paste it into the
+      address bar of the folder picker (Ctrl+V) and click Select Folder.
+      <div class="pathbox">
+        <input class="path" value="{{EXT_PATH}}" readonly>
+        <button type="button" data-copy data-done="Copied">Copy</button>
+      </div>
+    </li>
+    <li>
+      <b>Pin the SaveItLocal icon</b> to the toolbar (puzzle icon, then the pin).
+      Shortcut for the extension window: <code>Alt+Shift+V</code>.
+    </li>
+  </ol>
+  <h2>How to download</h2>
+  <p>Open a video on YouTube and click the SaveItLocal icon. The Download button takes the best quality, and the
+  arrow next to it lists every resolution and audio track. Files are saved to Downloads\SaveItLocal; you can choose
+  another folder in the extension settings (gear icon).</p>
+  <p class="note">The browser may suggest turning off developer mode extensions: just close that message. The helper
+  updates yt-dlp by itself. To remove SaveItLocal, use Settings, Apps; remove the extension itself on the
+  extensions page.</p>
+</div>
+
+<script>
+  function show(code) {
+    if (!document.querySelector('[data-lang="' + code + '"]')) code = 'en';
+    document.documentElement.lang = code;
+    for (const el of document.querySelectorAll('[data-lang]')) el.classList.toggle('shown', el.dataset.lang === code);
+  }
+  // язык выбирает установщик (по языку Windows), без него берётся язык браузера
+  const preset = document.documentElement.lang;
+  show(/^[a-z]{2}$/.test(preset) ? preset : (navigator.language || 'en').slice(0, 2).toLowerCase());
+  for (const a of document.querySelectorAll('[data-switch]')) a.addEventListener('click', () => show(a.dataset.switch));
+  for (const btn of document.querySelectorAll('[data-copy]')) {
+    btn.addEventListener('click', async () => {
+      const input = btn.parentElement.querySelector('input');
+      try {
+        await navigator.clipboard.writeText(input.value);
+      } catch {
+        input.select();
+        document.execCommand('copy');
+      }
+      btn.textContent = btn.dataset.done;
+    });
+  }
+</script>
+</body>
+</html>

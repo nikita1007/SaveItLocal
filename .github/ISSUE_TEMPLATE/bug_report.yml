@@ -1,0 +1,58 @@
+name: Ошибка
+description: Что-то не скачивается или работает не так
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Не прикладывайте cookie, токены и ссылки на закрытые материалы. Вопросы о скачивании
+        защищённого DRM контента не рассматриваются: SaveItLocal не обходит DRM.
+  - type: input
+    id: version
+    attributes:
+      label: Версия SaveItLocal
+      description: На странице расширений, на карточке SaveItLocal
+      placeholder: 1.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: browser
+    attributes:
+      label: Браузер
+      options: [Chrome, Brave, Edge, Opera, Vivaldi, Яндекс Браузер, другой]
+    validations:
+      required: true
+  - type: dropdown
+    id: helper
+    attributes:
+      label: Помощник yt-dlp
+      options: [не установлен, SaveItLocal-Setup.exe, помощник для WSL]
+    validations:
+      required: true
+  - type: input
+    id: site
+    attributes:
+      label: Сайт
+      description: Домен или публичная ссылка на страницу, где воспроизводится ошибка
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как воспроизвести
+      placeholder: |
+        1. Открыть страницу …
+        2. Нажать «Скачать» …
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Что произошло и что ожидалось
+      description: Текст ошибки из окна расширения, скриншот
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Журнал yt-dlp
+      description: Для загрузок через yt-dlp, `%LOCALAPPDATA%\SaveItLocal\logs\last-run.log` (cookie в него не пишутся)
+      render: text

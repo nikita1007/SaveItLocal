@@ -1,0 +1,55 @@
+# Релиз по тегу: git tag v1.2.0 && git push origin v1.2.0
+# Собирает ZIP расширения и SaveItLocal-Setup.exe, считает SHA-256 и создаёт ЧЕРНОВИК
+# релиза с описанием из CHANGELOG.md. Опубликовать черновик нужно вручную на странице Releases.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: helper/go.mod
+          cache-dependency-path: helper/go.sum
+
+      - name: Тег совпадает с версией в manifest.json
+        run: |
+          version=$(python3 -c "import json; print(json.load(open('extension/manifest.json'))['version'])")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Тег $GITHUB_REF_NAME не совпадает с версией $version в extension/manifest.json"
+            exit 1
+          fi
+
+      - name: Тесты расширения
+        run: node --test tests/*.test.mjs
+        working-directory: extension
+
+      - name: Сборка (тесты помощника запускаются внутри)
+        run: python3 scripts/build.py
+
+      - name: Контрольные суммы
+        run: sha256sum saveitlocal-*.zip SaveItLocal-Setup.exe SaveItLocal-Remove.cmd > SHA256SUMS.txt
+        working-directory: dist
+
+      - name: Описание релиза из CHANGELOG.md
+        run: python3 scripts/release_notes.py "${GITHUB_REF_NAME#v}" > release-notes.md
+
+      - name: Черновик релиза
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft \
+            --title "SaveItLocal ${GITHUB_REF_NAME#v}" \
+            --notes-file release-notes.md \
+            dist/saveitlocal-*.zip dist/SaveItLocal-Setup.exe dist/SaveItLocal-Remove.cmd dist/SHA256SUMS.txt
